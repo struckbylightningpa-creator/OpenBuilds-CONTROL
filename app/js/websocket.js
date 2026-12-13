@@ -333,6 +333,15 @@ function initSocket() {
       }
       storeJob(completedJob);
 
+      // Populate the Total box next to the Abort button (requested by
+      // Dennis Schall, Dec 7 2026): carvers price work by the hour, so
+      // the total time goes in its own box when the job finishes -- it
+      // stays empty while the job runs.
+      if (!data.failed) {
+        $('.totalBox').html("Total: " + timeConvert(runTime / 1000 / 60));
+        $('.etaBox').html("Est. left: " + timeConvert(0));
+      }
+
     }
 
     // With jobCompletedMsg Message
@@ -428,6 +437,55 @@ function initSocket() {
     // Show the percentage LEFT as a real number next to the lines left
     // (requested by Dennis Schall): "Job Queue: 41712 lines left (62.3% to go)"
     var leftpercent = total > 0 ? (left / total * 100) : 0;
+    // Approximate time remaining (requested by Dennis Schall, Dec 7
+    // 2026), shown in the Est. left box next to the Abort button -- not
+    // in this queue line. Lines are NOT equal work -- one line can be a
+    // 20-second traverse -- so the estimate is based on TIME, not line
+    // counts: the GCODE parser already weighs every line (distance /
+    // feedrate) into a cumulative timeMinsSum per line and a totalTime
+    // for the job. Take the simulated time left from the current line
+    // onward, then calibrate it by the machine's real pace so far
+    // (actual elapsed / simulated elapsed), which absorbs acceleration
+    // and feed-override differences. Falls back to plain line-pace when
+    // no viewer estimate exists.
+    var etaBoxValue = null;
+    if (lastJobStartTime && done >= 50) {
+      var elapsedMin = (new Date().getTime() - lastJobStartTime) / 1000 / 60;
+      if (elapsedMin > 0.25) {
+        var etaMin = NaN;
+        if (typeof object !== 'undefined' && object && object.userData && object.userData.linePoints && object.userData.linePoints.length > 2 && object.userData.totalTime > 0) {
+          var idx = Math.min(done, object.userData.linePoints.length - 1);
+          var simDoneMin = NaN;
+          while (idx >= 0) {
+            if (typeof object.userData.linePoints[idx].timeMinsSum === 'number') {
+              simDoneMin = object.userData.linePoints[idx].timeMinsSum;
+              break;
+            }
+            idx--;
+          }
+          if (isFinite(simDoneMin) && simDoneMin > 0.25) {
+            var pace = elapsedMin / simDoneMin;
+            if (pace < 0.5) { pace = 0.5; }
+            if (pace > 2) { pace = 2; }
+            etaMin = (object.userData.totalTime - simDoneMin) * pace;
+          }
+        }
+        if (!isFinite(etaMin)) {
+          etaMin = elapsedMin * left / done;
+        }
+        if (isFinite(etaMin) && etaMin > 0) {
+          etaBoxValue = timeConvert(etaMin);
+        }
+      }
+    }
+    if (done == 0 && total > 0) {
+      // A fresh job is queued: clear both time boxes for the new run.
+      $('.etaBox').html("Est. left: --:--");
+      $('.totalBox').html("Total: --:--");
+    }
+    if (etaBoxValue !== null) {
+      $('.etaBox').html("Est. left: ~" + etaBoxValue);
+    }
     $('#gcodesent').html("Job Queue: " + data[0] + " lines left (" + leftpercent.toFixed(1) + "% to go)");
   })
 
