@@ -1,5 +1,5 @@
 // surfacing-v41.js - SBL Mission Control v3.5.5 (Dec 13 2026).
-// v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Diagrams, corner spec and all cutting math are untouched (v40 bytes outside those places).
+// v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Plus the video fixes (session video 2026-12-13_17-37-50): the two diagram builders' no-layout fallback now mirrors the end-B flip, so Z4/Z6 never draw swapped when Width/Length are blank; the circle-Z button and its message say Set (was Add); the review grid's columns name each point's own readings (X1 - Y1 - Z1). Corner spec and all cutting math are untouched.
 var surfacingWizardTemplate = `
     <form>
       <div class="row mb-2">
@@ -2983,6 +2983,21 @@ function surfSlabBoxPanelHtml() {
     "<p style='margin:0 0 6px;'>Jog to the spot, then press that reading's own Set button - it takes the machine's live reading (in " + surfSlabUnitWord() + ") into that box only. The walk above is untouched: it keeps its own place.</p>" +
     rows + "</div>";
 }
+
+function surfSlabPointNames(h) {
+  // SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50,
+  // ~6:15 in): after Capture height landed point 1, Dennis
+  // read the review grid and said the captured X "should
+  // say x one and y one, but it's not" -- the column was
+  // headed only "Z1". A corner point's column now names
+  // all three of its readings (X1 · Y1 · Z1); the two
+  // middle points have no X/Y names of their own and keep
+  // their Z name alone. The names come from
+  // surfSlabCornerOf -- the same corner mapping the
+  // diagrams draw by -- so they cannot drift from it.
+  var cn = (typeof surfSlabCornerOf == "function") ? surfSlabCornerOf(h) : null;
+  return cn ? ("X" + cn + " · Y" + cn + " · Z" + (h + 1)) : ("Z" + (h + 1));
+}
 // --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) END -----
 
 function surfSlabLoopPanelHtml() {
@@ -3060,7 +3075,7 @@ function surfSlabAddCircleZ() {
   if (surfSlabPoints.length >= 6) { return; }
   var z = surfSlabFieldNum("surfSlabCircleZ");
   if (!isFinite(z)) {
-    surfSlabMsg("Type the height for point " + (surfSlabPoints.length + 1) + " in the little Z box beside its red circle, then Add.");
+    surfSlabMsg("Type the height for point " + (surfSlabPoints.length + 1) + " in the little Z box beside its red circle, then Set.");
     return;
   }
   var lp = surfSlabPointTarget(surfSlabPoints.length);
@@ -3696,7 +3711,7 @@ function surfSlabSvgPoints() {
   function spot(i2) {
     var p = lpAll[i2];
     var u = p ? ((mxx > mnx) ? (p.x - mnx) / (mxx - mnx) : 0) : (i2 < 3 ? 0 : 1);
-    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : [0, 0.5, 1][i2 % 3];
+    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : (i2 < 3 ? [0, 0.5, 1][i2 % 3] : [1, 0.5, 0][i2 % 3]); // SBL v3.5.5 video fix: fallback mirrors the end-B flip -- Z4 back-right, Z6 front-right, always
     var uu = 0.08 + 0.84 * u, vv = 0.10 + 0.80 * v;
     return [FL[0] + uu * (FR[0] - FL[0]) + vv * (BL[0] - FL[0]), FL[1] + uu * (FR[1] - FL[1]) + vv * (BL[1] - FL[1])];
   }
@@ -3804,7 +3819,7 @@ function surfSlabSvgPoints() {
   var sideCss = ai < 3
     ? "left:" + ((pos[ai][0] + 18) / 500 * 100).toFixed(1) + "%; transform:translateY(-50%);"
     : "left:" + ((pos[ai][0] - 18) / 500 * 100).toFixed(1) + "%; transform:translate(-100%,-50%);";
-  var box = "<div style='position:absolute; top:" + topPct + "%; " + sideCss + " background:#ffffff; border:1px solid #8a8a8a; border-radius:4px; padding:3px 6px; font-size:13px; color:#222222; white-space:nowrap; box-shadow:0 1px 4px rgba(0,0,0,0.25);'>Z <input id='surfSlabCircleZ' type='number' style='width:64px;'> " + surfSlabUnitWord() + " <button class='button primary small' onclick='surfSlabAddCircleZ()'>Add</button></div>";
+  var box = "<div style='position:absolute; top:" + topPct + "%; " + sideCss + " background:#ffffff; border:1px solid #8a8a8a; border-radius:4px; padding:3px 6px; font-size:13px; color:#222222; white-space:nowrap; box-shadow:0 1px 4px rgba(0,0,0,0.25);'>Z <input id='surfSlabCircleZ' type='number' style='width:64px;'> " + surfSlabUnitWord() + " <button class='button primary small' onclick='surfSlabAddCircleZ()'>Set</button></div>";
   if (loopStep >= 1 && loopStep <= 14) {
     // While the loop walk runs, the circle-side Z entry
     // stays CLOSED -- the walk owns the screen; the Z box
@@ -3844,7 +3859,7 @@ function surfSlabSvgQuad() {
   function spot(i2) {
     var p = lpAll[i2];
     var u = p ? ((mxx > mnx) ? (p.x - mnx) / (mxx - mnx) : 0) : (i2 < 3 ? 0 : 1);
-    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : [0, 0.5, 1][i2 % 3];
+    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : (i2 < 3 ? [0, 0.5, 1][i2 % 3] : [1, 0.5, 0][i2 % 3]); // SBL v3.5.5 video fix: fallback mirrors the end-B flip -- Z4 back-right, Z6 front-right, always
     var uu = 0.08 + 0.84 * u, vv = 0.10 + 0.80 * v;
     return [FL[0] + uu * (FR[0] - FL[0]) + vv * (BL[0] - FL[0]), FL[1] + uu * (FR[1] - FL[1]) + vv * (BL[1] - FL[1])];
   }
@@ -4031,7 +4046,7 @@ function surfSlabRows() {
   if (!surfSlabPoints.length) { return ""; }
   var rows = "<table style='border-collapse:collapse; font-size:13px;'><tr><td style='padding:1px 4px;'></td>";
   for (var h = 0; h < surfSlabPoints.length; h++) {
-    rows += "<td style='padding:1px 3px; text-align:center;'><b>Z" + (h + 1) + "</b></td>";
+    rows += "<td style='padding:1px 3px; text-align:center;'><b>" + ((typeof surfSlabPointNames == "function") ? surfSlabPointNames(h) : ("Z" + (h + 1))) + "</b></td>"; // SBL v3.5.5 video fix: the column names the readings of the point (X1 - Y1 - Z1)
   }
   rows += "</tr>";
   var axes = [["X", "X"], ["Y", "Y"], ["Z", "Height (" + surfSlabUnitWord() + ")"]];

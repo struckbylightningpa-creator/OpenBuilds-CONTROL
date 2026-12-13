@@ -1,3 +1,5 @@
+// keyboard-v4.js - SBL Mission Control v3.5.5 (Dec 13 2026).
+// v3.5.5 VIDEO FIX: the typing guard's listener no longer preventDefaults a press blocked for typing -- a shortcut key typed in a box is TEXT again (in v3.5.2/v3.5.4, typing 20400 into a box landed as "4"). Guard verdicts unchanged; only the listener's handling split.
 var keyboardShortcuts = false;
 
 // SBL (keyboard-v3, v3.5.2, Dec 13 2026): HOTKEYS,
@@ -255,7 +257,17 @@ function bindKeys() {
   if (!sblHotkeyGuardBound) {
     sblHotkeyGuardBound = true;
     var sblGuardListener = function(evt) {
-      if (sblHotkeyGuard(evt) !== "allow") {
+      var sblVerdict = sblHotkeyGuard(evt);
+      if (sblVerdict === "block-typing") {
+        // A key being typed is TEXT: stop the shortcut
+        // bindings from seeing the press, and NOTHING
+        // more. preventDefault here eats the character
+        // itself -- digits 0, 1, 2 and "." are shortcut
+        // keys, so "20400" used to land as "4" (v3.5.5
+        // video fix, session video 2026-12-13_17-37-50).
+        evt.stopPropagation();
+        evt.stopImmediatePropagation();
+      } else if (sblVerdict === "block-offline") {
         evt.stopPropagation();
         evt.stopImmediatePropagation();
         evt.preventDefault();

@@ -1214,9 +1214,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 // dialog, created now or later, from any part of the program:
 // there are no per-dialog hooks to keep up.
 //
-// The drag only ever rewrites the dialog left/top. Its width
-// and the fit-content sizing (the v3.1.14 sbl-dialog-fit
-// class), its buttons and inputs are never touched, and the
+// The drag rewrites the dialog left/top -- and, since
+// v3.5.5, pins its width/height ONCE at drag start to the
+// size it already has, so the drag itself can never resize
+// it (the video fix in sblDragOnDown below). The fit-content
+// sizing (the v3.1.14 sbl-dialog-fit class), its buttons and
+// inputs are never touched, and the
 // drop position is clamped so the dialog can never be lost
 // off-screen: the top can never go above the top edge, and at
 // least SBL_DRAG_KEEP_PX of the dialog always stays inside
@@ -1349,6 +1352,17 @@ function sblDragOnDown(e) {
   };
   dlg.style.left = rect.left + 'px';
   dlg.style.top = rect.top + 'px';
+  // SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50,
+  // ~1:02 in): "It's not supposed to resize when I move it."
+  // The wizard dialog's size was CSS-driven (it filled the
+  // screen); the moment a drag rewrote left/top in px, its
+  // used size collapsed to the content width (~1010 px in
+  // the video). Pin the size the dialog has at drag start,
+  // so a drag changes its place and NOTHING else. The
+  // minimize save/restore already carries the inline width,
+  // so a later minimize/restore round-trips the pinned size.
+  dlg.style.width = (sblDrag.w || rect.width || 0) + 'px';
+  dlg.style.height = (sblDrag.h || rect.height || 0) + 'px';
   if (!onMinBtn && typeof e.preventDefault === 'function') {
     e.preventDefault();
   }

@@ -25,6 +25,13 @@
 #       title bar, and a capture-phase guard swallows the
 #       click of any press that traveled -- a drag can never
 #       minimize, close, or restore anything.
+#   (4) DRAG != RESIZE (session video 2026-12-13_17-37-50,
+#       ~1:02 in): "It's not supposed to resize when I move
+#       it" -- the wizard dialog filled the screen by CSS;
+#       the drag's first px left/top rewrite collapsed its
+#       used size to ~1010 px wide. main-v47: a drag pins
+#       the width/height the dialog has at drag start, so
+#       position is the only thing a drag can ever change.
 # app-index-v63 = v62 + the two version stamps ONLY.
 # package-v3.5.5.json = version only. NOTHING is deployed.
 import json
@@ -119,7 +126,7 @@ print("websocket-v23.js written:", len(ws), "bytes")
 sf = (SRC / "surfacing-v40.js").read_text(encoding="utf-8")
 
 sf = rep(sf, "var surfacingWizardTemplate = `",
-         "// surfacing-v41.js - SBL Mission Control v3.5.5 (Dec 13 2026).\n// v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Diagrams, corner spec and all cutting math are untouched (v40 bytes outside those places).\nvar surfacingWizardTemplate = `")
+         "// surfacing-v41.js - SBL Mission Control v3.5.5 (Dec 13 2026).\n// v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Plus the video fixes (session video 2026-12-13_17-37-50): the two diagram builders' no-layout fallback now mirrors the end-B flip, so Z4/Z6 never draw swapped when Width/Length are blank; the circle-Z button and its message say Set (was Add); the review grid's columns name each point's own readings (X1 - Y1 - Z1). Corner spec and all cutting math are untouched.\nvar surfacingWizardTemplate = `")
 
 sf = rep(sf, """  if (surfJobRunning()) { surfSlabRender(); surfSlabMsg("A job is running - the walk waits until it finishes."); return; }""",
          """  if (surfJobRunning()) { surfSlabRender(); surfSlabMsg("A job is running - the walk waits until it finishes."); return; }
@@ -222,10 +229,51 @@ function surfSlabBoxPanelHtml() {
     "<p style='margin:0 0 6px;'>Jog to the spot, then press that reading's own Set button - it takes the machine's live reading (in " + surfSlabUnitWord() + ") into that box only. The walk above is untouched: it keeps its own place.</p>" +
     rows + "</div>";
 }
+
+function surfSlabPointNames(h) {
+  // SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50,
+  // ~6:15 in): after Capture height landed point 1, Dennis
+  // read the review grid and said the captured X "should
+  // say x one and y one, but it's not" -- the column was
+  // headed only "Z1". A corner point's column now names
+  // all three of its readings (X1 · Y1 · Z1); the two
+  // middle points have no X/Y names of their own and keep
+  // their Z name alone. The names come from
+  // surfSlabCornerOf -- the same corner mapping the
+  // diagrams draw by -- so they cannot drift from it.
+  var cn = (typeof surfSlabCornerOf == "function") ? surfSlabCornerOf(h) : null;
+  return cn ? ("X" + cn + " · Y" + cn + " · Z" + (h + 1)) : ("Z" + (h + 1));
+}
 // --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) END -----
 
 """
 sf = rep(sf, "function surfSlabLoopPanelHtml() {", box_block + "function surfSlabLoopPanelHtml() {")
+
+# SBL v3.5.5 VIDEO FIX (Dec 13 2026, session video 2026-12-13_17-37-50):
+# the no-layout fallback in BOTH diagram builders (surfSlabSvgPoints and
+# surfSlabSvgQuad) ran the second end's spots front-to-back, so with the
+# Width/Length boxes not filled in, Z4 drew at the FRONT-right and Z6 at
+# the BACK-right -- the reverse of the locked corner map the walk speaks.
+# The fallback now mirrors surfSlabLayoutPoint's end-B flip. The normal
+# (form-filled) path is byte-identical; only the degraded state changes.
+sf = rep(sf, "    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : [0, 0.5, 1][i2 % 3];",
+         "    var v = p ? ((mxy > mny) ? (p.y - mny) / (mxy - mny) : 0) : (i2 < 3 ? [0, 0.5, 1][i2 % 3] : [1, 0.5, 0][i2 % 3]); // SBL v3.5.5 video fix: fallback mirrors the end-B flip -- Z4 back-right, Z6 front-right, always",
+         count=2)
+
+# SBL v3.5.5 VIDEO FIXES (same video): the circle-Z button said
+# "Add" -- Dennis, ~5:42 in: "It says add that should say set."
+# The button and its own guard message now say Set. (The manual
+# block's "Add point N by hand" is a different control and is
+# NOT touched.) And the review grid's column header names the
+# point's own readings via surfSlabPointNames (in the per-box
+# block above) -- Dennis, ~6:15 in: the captured X "should say
+# x one and y one, but it's not".
+sf = rep(sf, "onclick='surfSlabAddCircleZ()'>Add</button>",
+         "onclick='surfSlabAddCircleZ()'>Set</button>")
+sf = rep(sf, "in the little Z box beside its red circle, then Add.",
+         "in the little Z box beside its red circle, then Set.")
+sf = rep(sf, """    rows += "<td style='padding:1px 3px; text-align:center;'><b>Z" + (h + 1) + "</b></td>";""",
+         """    rows += "<td style='padding:1px 3px; text-align:center;'><b>" + ((typeof surfSlabPointNames == "function") ? surfSlabPointNames(h) : ("Z" + (h + 1))) + "</b></td>"; // SBL v3.5.5 video fix: the column names the readings of the point (X1 - Y1 - Z1)""")
 (SRC / "surfacing-v41.js").write_text(sf, encoding="utf-8")
 print("surfacing-v41.js written:", len(sf), "bytes")
 
@@ -318,6 +366,30 @@ function sblDragOnMove(e) {""", """  if (!onMinBtn && typeof e.preventDefault ==
 
 function sblDragOnMove(e) {""")
 
+mn = rep(mn, """// The drag only ever rewrites the dialog left/top. Its width
+// and the fit-content sizing (the v3.1.14 sbl-dialog-fit
+// class), its buttons and inputs are never touched, and the""", """// The drag rewrites the dialog left/top -- and, since
+// v3.5.5, pins its width/height ONCE at drag start to the
+// size it already has, so the drag itself can never resize
+// it (the video fix in sblDragOnDown below). The fit-content
+// sizing (the v3.1.14 sbl-dialog-fit class), its buttons and
+// inputs are never touched, and the""")
+
+mn = rep(mn, """  dlg.style.left = rect.left + 'px';
+  dlg.style.top = rect.top + 'px';""", """  dlg.style.left = rect.left + 'px';
+  dlg.style.top = rect.top + 'px';
+  // SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50,
+  // ~1:02 in): "It's not supposed to resize when I move it."
+  // The wizard dialog's size was CSS-driven (it filled the
+  // screen); the moment a drag rewrote left/top in px, its
+  // used size collapsed to the content width (~1010 px in
+  // the video). Pin the size the dialog has at drag start,
+  // so a drag changes its place and NOTHING else. The
+  // minimize save/restore already carries the inline width,
+  // so a later minimize/restore round-trips the pinned size.
+  dlg.style.width = (sblDrag.w || rect.width || 0) + 'px';
+  dlg.style.height = (sblDrag.h || rect.height || 0) + 'px';""")
+
 mn = rep(mn, """if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('pointerdown', sblDragOnDown);
   document.addEventListener('pointermove', sblDragOnMove);
@@ -374,6 +446,52 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   document.addEventListener('pointercancel', sblDragOnUp);""")
 (SRC / "main-v47.js").write_text(mn, encoding="utf-8")
 print("main-v47.js written:", len(mn), "bytes")
+
+# ---------------------------------------------------------------- keyboard-v4
+# SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50, ~1:37 in
+# and again ~3:30 in): Dennis could DELETE in the surfacing form
+# but could not TYPE -- "I can delete it, but I can't do nothing
+# here... It's not letting me input anything." Root cause: the
+# v3.5.2 typing guard's capture-phase listener called
+# preventDefault() on EVERY blocked press. Digits 0, 1, 2 and "."
+# are shortcut keys (jogSpeedM "0", aM "1", aP "2", jogSpeedP
+# "."), so in any text box those keydowns were classified
+# block-typing and preventDefault ate the characters themselves:
+# "20400" landed as "4" (visible in the video at ~3:50). The
+# guard's VERDICTS are unchanged; the listener now splits its
+# handling -- block-typing stops propagation ONLY (the shortcut
+# bindings never see the press, and the character lands as text,
+# which was the guard's whole point); block-offline keeps
+# preventDefault as well.
+kb = (SRC / "keyboard-v3.js").read_text(encoding="utf-8")
+kb = rep(kb, "var keyboardShortcuts = false;",
+         "// keyboard-v4.js - SBL Mission Control v3.5.5 (Dec 13 2026).\n// v3.5.5 VIDEO FIX: the typing guard's listener no longer preventDefaults a press blocked for typing -- a shortcut key typed in a box is TEXT again (in v3.5.2/v3.5.4, typing 20400 into a box landed as \"4\"). Guard verdicts unchanged; only the listener's handling split.\nvar keyboardShortcuts = false;")
+kb = rep(kb, """    var sblGuardListener = function(evt) {
+      if (sblHotkeyGuard(evt) !== "allow") {
+        evt.stopPropagation();
+        evt.stopImmediatePropagation();
+        evt.preventDefault();
+      }
+    };""",
+         """    var sblGuardListener = function(evt) {
+      var sblVerdict = sblHotkeyGuard(evt);
+      if (sblVerdict === "block-typing") {
+        // A key being typed is TEXT: stop the shortcut
+        // bindings from seeing the press, and NOTHING
+        // more. preventDefault here eats the character
+        // itself -- digits 0, 1, 2 and "." are shortcut
+        // keys, so "20400" used to land as "4" (v3.5.5
+        // video fix, session video 2026-12-13_17-37-50).
+        evt.stopPropagation();
+        evt.stopImmediatePropagation();
+      } else if (sblVerdict === "block-offline") {
+        evt.stopPropagation();
+        evt.stopImmediatePropagation();
+        evt.preventDefault();
+      }
+    };""")
+(SRC / "keyboard-v4.js").write_text(kb, encoding="utf-8")
+print("keyboard-v4.js written:", len(kb), "bytes")
 
 # ---------------------------------------------------------------- app-index-v63
 html = (ROOT / "app-index-v62.html").read_text(encoding="utf-8")

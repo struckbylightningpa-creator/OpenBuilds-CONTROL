@@ -94,16 +94,34 @@ ok(bmGateBlock.length > 400 && bmWs23.split(bmGateBlock).join('').split('\\n').f
 src = rep(src, "ok(blW.api.dragState() === null, 'minimize + drag: a press on the minimize button never starts a drag');",
           "ok(blW.api.dragState() !== null && blW.api.dragState().el === blA.dlg, 'minimize + drag (v3.5.5, FLIPPED from v3.4.1): a press on the minimize button now STARTS a drag like the rest of the title bar -- Dennis\\'s drag-minimize report; an unmoved press still clicks through (BR proves both halves)');")
 
+# ---- BH: the SECOND deliberate behavior flip (the drag-resize pin) -------------
+src = rep(src, "ok(!('width' in bhDlg.style) && !('height' in bhDlg.style), 'drag: width/height are never written -- the fit-content sizing is untouched');",
+          "ok(bhDlg.style.width === '480px' && bhDlg.style.height === '300px', 'drag (v3.5.5, FLIPPED from v3.2.1): a drag now WRITES width/height once at drag start -- pinned to the size the dialog already has (480x300 here), so the px left/top rewrite can never collapse a CSS-sized dialog (the 17-37-50 video resize, ~1:02 in)');")
+
 # ---- mkBjSim: extract + expose the per-box Set ----------------------------------
 src = rep(src, "'surfSlabLoopPanelHtml', 'surfSlabLoopDroShow', 'surfSlabLoopDroRestore'];",
-          "'surfSlabLoopPanelHtml', 'surfSlabLoopDroShow', 'surfSlabLoopDroRestore', 'surfSlabBoxSet', 'surfSlabBoxValue', 'surfSlabBoxPanelHtml'];", count=3)
+          "'surfSlabLoopPanelHtml', 'surfSlabLoopDroShow', 'surfSlabLoopDroRestore', 'surfSlabBoxSet', 'surfSlabBoxValue', 'surfSlabBoxPanelHtml', 'surfSlabPointNames'];", count=3)
+
+# ---- BJ: the review-grid header assertion follows Dennis's newest word --------
+# (v3.5.0's "columns headed Z1-Z6" is superseded by the 17-37-50 video:
+# corner columns now name all three readings; BS proves the new headers.)
+src = rep(src, "ok(['Z1', 'Z2', 'Z3', 'Z4', 'Z5', 'Z6'].every(function(z) { return bjRows.indexOf('<b>' + z + '</b>') >= 0; }), 'video item 1: the review grid heads its six point columns Z1-Z6');",
+          "ok(['X1 · Y1 · Z1', 'Z2', 'X4 · Y4 · Z3', 'X3 · Y3 · Z4', 'Z5', 'X2 · Y2 · Z6'].every(function(z) { return bjRows.indexOf('<b>' + z + '</b>') >= 0; }), 'video item 1 (v3.5.5, superseded by the 17-37-50 video): the review grid heads its point columns with each point own readings, named by surfSlabCornerOf -- under this grain-Y grid point 3 sits at the front-right (corner 4) and point 6 at the back-left (corner 2); under grain-X (BS) they read X2 Y2 Z3 and X4 Y4 Z6, as dictated');")
+
+# ---- keyboard current reads -> v4, BD sim gains the point-names helper --------
+src = rep(src, "const boKb = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v3.js'), 'utf8');",
+          "const boKb = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v4.js'), 'utf8');")
+src = rep(src, "const bpKb = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v3.js'), 'utf8');",
+          "const bpKb = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v4.js'), 'utf8');")
+src = rep(src, "const bbNames = baNames.concat(['surfMeasureTypeHeight']);",
+          "const bbNames = baNames.concat(['surfMeasureTypeHeight', 'surfSlabPointNames']);")
 src = rep(src, "loopPanel: surfSlabLoopPanelHtml, pointTarget:",
           "loopPanel: surfSlabLoopPanelHtml, boxSet: (typeof surfSlabBoxSet === \"function\") ? surfSlabBoxSet : null, boxPanel: (typeof surfSlabBoxPanelHtml === \"function\") ? surfSlabBoxPanelHtml : null, pointTarget:")
 
 # ---- append section BR -----------------------------------------------------------
 BR_SECTION = r'''
 // ---------------------------------------------------------------- BR
-section('BR. v3.5.5: THE THREE GATES FIRST (websocket-v23: grayed out until Connect; while the v3.1.9 lock is engaged the Unlock & Home banner button is the only live action; the whole program live only after homing completes; the stop never gated), EVERY BOX ITS OWN SET (surfacing-v41: fourteen readings, fourteen Set buttons, each capturing the live coordinate into its own box only; failures visible, never silent; box sets == walk sets), and DRAG IS NOT MINIMIZE (main-v47: a moved press is a drag and its click is swallowed; the minimize button drags like the title; an unmoved press still minimizes)');
+section('BR. v3.5.5: THE THREE GATES FIRST (websocket-v23: grayed out until Connect; while the v3.1.9 lock is engaged the Unlock & Home banner button is the only live action; the whole program live only after homing completes; the stop never gated), EVERY BOX ITS OWN SET (surfacing-v41: fourteen readings, fourteen Set buttons, each capturing the live coordinate into its own box only; failures visible, never silent; box sets == walk sets), and DRAG IS NOT MINIMIZE OR RESIZE (main-v47: a moved press is a drag and its click is swallowed; the minimize button drags like the title; an unmoved press still minimizes; a drag pins the size the dialog had when the drag began -- position is the only thing a drag can change)');
 // ---- BR-G: the three gates, on the real lock + gate code ----
 const brWs23 = fs.readFileSync(path.join(__dirname, 'src', 'websocket-v23.js'), 'utf8');
 const brGateVarAt = brWs23.indexOf('var SBL_GATE_SELECTORS');
@@ -168,8 +186,8 @@ const BR_BOX_B = '// --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) BE
 const BR_BOX_E = '// --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) END -----';
 const brBoxBlock = brSurf41.substring(brSurf41.indexOf(BR_BOX_B), brSurf41.indexOf(BR_BOX_E) + BR_BOX_E.length);
 ok(brBoxBlock.length > 1500 && brBoxBlock.indexOf('function surfSlabBoxSet(') >= 0 && brBoxBlock.indexOf('function surfSlabBoxPanelHtml(') >= 0, 'box set: the per-box Set block is present in surfacing-v41');
-const brSurf41Stripped = brSurf41.split(brBoxBlock + '\n\n').join('').split('\n').filter(function(l) { return l.indexOf('surfSlabBoxPanelHtml') < 0 && l.indexOf('surfStartupLocked == "function"') < 0; }).join('\n');
-ok(brSurf41Stripped.split('\n').slice(2).join('\n') === brSurf40, 'box scope: surfacing-v41 is v40 plus the two header lines, the per-box block, one render line and one guard line ONLY -- the diagrams, the locked corner spec and all cutting math are byte-identical');
+const brSurf41Stripped = brSurf41.split(brBoxBlock + '\n\n').join('').split('\n').filter(function(l) { return l.indexOf('surfSlabBoxPanelHtml') < 0 && l.indexOf('surfStartupLocked == "function"') < 0; }).join('\n').split(' : (i2 < 3 ? [0, 0.5, 1][i2 % 3] : [1, 0.5, 0][i2 % 3]); // SBL v3.5.5 video fix: fallback mirrors the end-B flip -- Z4 back-right, Z6 front-right, always').join(' : [0, 0.5, 1][i2 % 3];').split("surfSlabAddCircleZ()'>Set</button>").join("surfSlabAddCircleZ()'>Add</button>").split('beside its red circle, then Set.').join('beside its red circle, then Add.').split('<b>" + ((typeof surfSlabPointNames == "function") ? surfSlabPointNames(h) : ("Z" + (h + 1))) + "</b></td>"; // SBL v3.5.5 video fix: the column names the readings of the point (X1 - Y1 - Z1)').join('<b>Z" + (h + 1) + "</b></td>";');
+ok(brSurf41Stripped.split('\n').slice(2).join('\n') === brSurf40, 'box scope: surfacing-v41 is v40 plus the two header lines, the per-box block, one render line, one guard line and the named video-fix lines ONLY (the two diagram fallbacks, the circle-Z Set button and its message, the review-grid column header) -- the locked corner spec and all cutting math are byte-identical');
 const BR_LABELS = ['Y1', 'X1', 'Z1', 'Z2', 'Z3', 'X2', 'Y2', 'Y3', 'X3', 'Z4', 'Z5', 'X4', 'Y4', 'Z6'];
 const brP = mkBjSim(brSurf41, {}, false);
 bjSetupGuide(brP);
@@ -244,7 +262,9 @@ brDW.api.dragMove({ clientX: 330, clientY: 195, preventDefault: function() {} })
 brDW.api.pressUp(brEv(330, 195));
 const brClick1 = brEv(330, 195);
 brDW.api.swallow(brClick1);
+brDW.api.dragUp();
 ok(brDA.dlg.style.left === '320px' && brDA.dlg.style.top === '190px', 'drag: a title drag MOVES the dialog to the drop point (120,90 -> 320,190)');
+ok(brDA.dlg.style.width === '560px' && brDA.dlg.style.height === '200px', 'drag (the video resize, ~1:02 in -- "not supposed to resize when I move it"): the drag PINNED the size the dialog had when the drag began (560x200 in this world) -- the px left/top rewrite can no longer collapse a CSS-sized dialog');
 ok(!brDA.dlg.classList.contains('sbl-minimized') && brDW.api.docked().length === 0 && brClick1.stopped === true, 'drag: the moved press changed NOTHING about minimize state -- and its trailing click was swallowed, so no click handler anywhere can act on it');
 const brBtn = brDA.dlg.__sblMinBtn;
 brDW.api.pressDown(brEv(400, 95));
@@ -254,7 +274,9 @@ brDW.api.dragMove({ clientX: 550, clientY: 155, preventDefault: function() {} })
 brDW.api.pressUp(brEv(550, 155));
 const brClick2 = brEv(550, 155);
 brDW.api.swallow(brClick2);
+brDW.api.dragUp();
 ok(brClick2.stopped === true && !brDA.dlg.classList.contains('sbl-minimized') && brDW.api.docked().length === 0, 'drag (the reported bug): pulling the dialog by its minimize button moves it and does NOT minimize it -- the moved click never reaches the button');
+ok(brDA.dlg.style.left === '470px' && brDA.dlg.style.top === '250px' && brDA.dlg.style.width === '560px' && brDA.dlg.style.height === '200px', 'drag (the video resize, second drag): the dialog sits at the second drop point (470,250) at the SAME pinned size -- two drags, zero resize');
 brDW.api.pressDown(brEv(500, 100));
 brDW.api.dragDown({ target: brBtn, button: 0, clientX: 500, clientY: 100, preventDefault: function() {} });
 brDW.api.dragUp();
@@ -264,8 +286,94 @@ brDW.api.swallow(brClick3);
 ok(brClick3.stopped === false, 'minimize still works: an UNMOVED press on the minimize button is a real click -- nothing swallows it');
 brBtn.__handlers.click[0]({ stopPropagation: function() {} });
 ok(brDA.dlg.classList.contains('sbl-minimized') && brDW.api.docked().length === 1, 'minimize still works: that unmoved click minimizes, exactly as v3.4.1 intended');
+brBtn.__handlers.click[0]({ stopPropagation: function() {} });
+ok(!brDA.dlg.classList.contains('sbl-minimized') && brDW.api.docked().length === 0 && brDA.dlg.style.left === '470px' && brDA.dlg.style.top === '250px' && brDA.dlg.style.width === '560px' && brDA.dlg.style.height === '200px', 'drag + minimize round trip: restoring a twice-dragged dialog brings back the dragged place at the pinned size -- drag, dock and restore together never resize it');
 '''
 src += BR_SECTION
+
+# ---- append section BS: the video fix ------------------------------------
+BS_SECTION = r'''
+// ---------------------------------------------------------------- BS
+section('BS. v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50, ~4:45 in): with the Width/Length boxes blank, the capture diagram drew Z4 at the FRONT-right and Z6 at the BACK-right -- swapped against the locked corner map -- because the no-layout fallback in both diagram builders ran the second end front-to-back. The fallback now mirrors surfSlabLayoutPoint\'s end-B flip: Z4 back-right, Z6 front-right, in every state');
+ok(bjSurf35.split('[1, 0.5, 0][i2 % 3]').length - 1 === 2, 'video fix: both diagram builders (capture + corners-confirm) carry the flipped no-layout fallback');
+function bsZPos(svg) {
+  const map = {};
+  const re = /<circle cx='([0-9.]+)' cy='([0-9.]+)'[^>]*\/><text[^>]*>(Z[1-6])</g;
+  let m;
+  while ((m = re.exec(svg)) !== null) { map[m[3]] = { x: parseFloat(m[1]), y: parseFloat(m[2]) }; }
+  return map;
+}
+function bsOrder(map) {
+  return !!(map.Z1 && map.Z2 && map.Z3 && map.Z4 && map.Z5 && map.Z6 &&
+    map.Z3.y < map.Z2.y && map.Z2.y < map.Z1.y &&
+    map.Z4.y < map.Z5.y && map.Z5.y < map.Z6.y &&
+    map.Z1.x < map.Z4.x && map.Z3.x < map.Z6.x);
+}
+const bsSim = mkBdSim(bjSurf35, {}, false);
+bsSim.api.populate(); bsSim.api.setUnits('mm');
+bsSim.fields['#surfaceDiameter'] = '12.7'; bsSim.fields['#surfaceX'] = '610'; bsSim.fields['#surfaceY'] = '610'; bsSim.fields['#surfaceDirection'] = 'X'; bsSim.fields['#surfaceCupMode'] = 'slab';
+bsSim.api.openSlab(); bsSim.api.slabZeroAlready();
+ok(bsOrder(bsZPos(bsSim.api.svgPoints())), 'diagram (form filled): Z1 front-left, Z3 back-left, Z4 back-right, Z6 front-right -- the locked corner map');
+bsSim.fields['#surfaceX'] = ''; bsSim.fields['#surfaceY'] = '';
+ok(bsSim.api.layout(0) === null, 'video state reproduced: with Width/Length blank the layout is null -- the fallback draws the diagram');
+ok(bsOrder(bsZPos(bsSim.api.svgPoints())), 'video fix (form blank): the fallback capture diagram STILL puts Z4 at the back-right and Z6 at the front-right -- never swapped');
+bsSim.api.setPoints([{x:10,y:10,z:30},{x:10,y:300,z:31},{x:10,y:590,z:32},{x:600,y:590,z:33},{x:600,y:300,z:34},{x:600,y:10,z:35}]);
+const bsQuadMap = bsZPos(bsSim.api.svgQuad());
+ok(!!(bsQuadMap.Z4 && bsQuadMap.Z6 && bsQuadMap.Z4.y < bsQuadMap.Z6.y && bsQuadMap.Z3.y < bsQuadMap.Z1.y), 'video fix (corners-confirm, form blank): the quadrilateral picture also keeps Z4 back-right and Z6 front-right');
+const bsRows = bsSim.api.rows();
+ok(bsRows.indexOf('<b>X1 · Y1 · Z1</b>') >= 0 && bsRows.indexOf('<b>X2 · Y2 · Z3</b>') >= 0 && bsRows.indexOf('<b>X3 · Y3 · Z4</b>') >= 0 && bsRows.indexOf('<b>X4 · Y4 · Z6</b>') >= 0, 'grid names (video fix, ~6:15 in): each corner point column in the review grid names all three of its readings -- the captured X says X1, the Y says Y1');
+ok(bsRows.indexOf('<b>Z2</b>') >= 0 && bsRows.indexOf('<b>Z5</b>') >= 0, 'grid names: the two middle points keep their Z name alone -- they have no X/Y names of their own');
+bsSim.api.setPoints([]);
+ok(bsSim.api.svgPoints().indexOf("surfSlabAddCircleZ()'>Set</button>") >= 0, 'circle-Z button (video fix, ~5:42 in): the button beside the red circle says Set -- Dennis: "It says add that should say set"');
+// -- the typing fix: the guard verdicts stand; the LISTENER stops eating text --
+const bsKb4 = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v4.js'), 'utf8');
+const bsKb3 = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v3.js'), 'utf8');
+function bsVarFnSrc(text, marker) {
+  const at = text.indexOf(marker);
+  if (at < 0) { return ''; }
+  const fAt = text.indexOf('function', at);
+  let depth = 0;
+  for (let i = text.indexOf('{', fAt); i < text.length; i++) {
+    if (text[i] === '{') { depth++; }
+    if (text[i] === '}') { depth--; if (depth === 0) { return text.substring(fAt, i + 1); } }
+  }
+  return '';
+}
+const bsKb4Body = bsKb4.split('\n').slice(2).join('\n');
+const bsListener4Src = bsVarFnSrc(bsKb4Body, 'var sblGuardListener');
+const bsListener3Src = bsVarFnSrc(bsKb3, 'var sblGuardListener');
+ok(bsListener4Src.length > 200 && bsKb4Body.split(bsListener4Src).join('') === bsKb3.split(bsListener3Src).join(''), 'typing fix scope: keyboard-v4 is keyboard-v3 plus its two header lines and the listener split ONLY -- the guard, the map and every binding are byte-identical');
+const bsMap = { xP: 'right', froInc: 'q', jogSpeedM: '0', aM: '1', aP: '2', jogSpeedP: '.', estop: 'esc' };
+function bsMakeGuard(cs) {
+  return new Function('keyboardShortcuts', 'buttonsarray', 'laststatus',
+    boFnSrc(bsKb4, 'sblHotkeyCombo') + '\n' + boVarSrc(bsKb4, 'sblHotkeyMachineActions') + '\n' + boFnSrc(bsKb4, 'sblHotkeyGuard') + '\nreturn sblHotkeyGuard;')(bsMap, [], { comms: { connectionStatus: cs } });
+}
+const bsListenerOff = new Function('sblHotkeyGuard', 'return (' + bsListener4Src + ');')(bsMakeGuard(0));
+const bsListenerOn = new Function('sblHotkeyGuard', 'return (' + bsListener4Src + ');')(bsMakeGuard(2));
+function bsKey(listener, key, keyCode, target) {
+  const ev = { key: key, keyCode: keyCode || 0, target: target, stopped: false, prevented: false,
+    stopPropagation: function() { this.stopped = true; }, stopImmediatePropagation: function() { this.stopped = true; }, preventDefault: function() { this.prevented = true; } };
+  listener(ev);
+  return ev;
+}
+const bsInputT = { tagName: 'INPUT', classList: { contains: function() { return false; } } };
+const bsBodyT = { tagName: 'BODY', classList: { contains: function() { return false; } } };
+const bsEv0 = bsKey(bsListenerOff, '0', 48, bsInputT);
+ok(bsEv0.stopped === true && bsEv0.prevented === false, 'typing fix (the video bug, ~1:37 in): "0" typed in a box is stopped as a shortcut but NOT preventDefaulted -- the digit lands as text; in v3.5.4 it vanished');
+const bsEv1 = bsKey(bsListenerOff, '1', 49, bsInputT);
+const bsEv2 = bsKey(bsListenerOff, '2', 50, bsInputT);
+const bsEvDot = bsKey(bsListenerOff, '.', 190, bsInputT);
+ok(bsEv1.prevented === false && bsEv2.prevented === false && bsEvDot.prevented === false, 'typing fix: "1", "2" and "." typed in a box also land -- so 20400 types in full, not as "4"');
+const bsEvQ = bsKey(bsListenerOff, 'q', 81, bsInputT);
+ok(bsEvQ.stopped === true && bsEvQ.prevented === false, 'typing fix: a letter shortcut (Q, feed override) typed in a box is text too -- blocked as a command, kept as a character');
+const bsEvOff = bsKey(bsListenerOff, 'ArrowRight', 39, bsBodyT);
+ok(bsEvOff.stopped === true && bsEvOff.prevented === true, 'typing fix: a machine key pressed on the main screen while disconnected is still fully blocked -- propagation stopped AND default prevented');
+const bsEvOn = bsKey(bsListenerOn, '0', 48, bsBodyT);
+ok(bsEvOn.stopped === false && bsEvOn.prevented === false, 'typing fix: "0" on the main screen while connected passes through as the ordinary jog-speed press it always was');
+const bsEvEsc = bsKey(bsListenerOff, 'Escape', 27, bsBodyT);
+ok(bsEvEsc.stopped === false && bsEvEsc.prevented === false, 'typing fix: the stop key is never blocked by the listener either -- Esc passes through in every state');
+'''
+src += BS_SECTION
 
 (ROOT / "harness-v3.5.5.js").write_text(src, encoding="utf-8")
 print("harness-v3.5.5.js written:", len(src), "bytes")

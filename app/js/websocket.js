@@ -1576,6 +1576,7 @@ function sblLockRender() {
   var show = sblLock.engaged || alarmed;
   if (!show) {
     bar.style.display = 'none';
+    if (typeof sblGateRender == 'function') { sblGateRender(); } // SBL v3.5.5: the three gates render with the lock
     return;
   }
   bar.style.display = 'block';
@@ -1617,7 +1618,61 @@ function sblLockRender() {
   $('#chkSize').attr('disabled', true);
   $('#grblProbeMenu').attr('disabled', true);
   $('.macrobtn').addClass('disabled');
+  if (typeof sblGateRender == 'function') { sblGateRender(); } // SBL v3.5.5: the three gates render with the lock
 }
+
+// --- SBL Three gates (websocket-v23, v3.5.5, Dec 13 2026) BEGIN ---
+// THE THREE GATES -- Dennis's startup ruling (Dec 13 2026
+// ~17:54 EST; priority-confirmed ~18:00 EST: the gates are
+// step zero, "in the very beginning"): "Nothing should work
+// at all until you connect and then clear the alarm and home.
+// Those should be the three steps. Everything should be
+// grayed out until you connect." He found the quirk live: at
+// startup, buttons across the program LOOK live, and clicking
+// them before Connect silently does nothing. The gates are
+// built ON TOP of the v3.1.9 startup lock, whose behavior is
+// unchanged (Dennis's Dec 12 2026 ruling: the banner's
+// "Unlock & Home" sends $X, $H fires the moment the alarm
+// clears, and the lock releases only after homing completes
+// and the controller is back at Idle):
+//   Gate 1 -- CONNECT: before a connection exists, every
+//     action control in the program is disabled and dimmed.
+//   Gate 2 -- UNLOCK & HOME: while the lock is engaged
+//     (connecting, in Alarm, unlocking, or homing), the same
+//     gray-out holds; the banner's Unlock & Home button is
+//     the one action control that stays live, because it is
+//     not part of the gated set.
+//   Gate 3 -- HOMED: the lock releases after homing, the
+//     gate lifts, and the whole program is live.
+// NEVER gated, in any state: the Connect and Disconnect
+// buttons (the gate must never lock the operator out of
+// connecting or disconnecting), the port picker and the
+// network scan (they are part of connecting), and the stop
+// button -- the stop is never blocked (Dennis's v3.5.2 rule
+// for the stop key, applied to its on-screen button too).
+// The gate only ever DISABLES: everything it disables
+// carries the sbl-gate-off marker, and on release it removes
+// exactly its own disables, so the stock bar setters keep
+// the last word on every control the gate does not own.
+var SBL_GATE_SELECTORS = '.ribbon-button, .ribbon-icon-button, .jogbtn, .macrobtn, #command';
+
+function sblGateState() {
+  var st = sblLockMachineState();
+  if (st.cs == 0) { return 'preconnect'; }
+  if (sblLock.engaged || st.cs == 5) { return 'locked'; }
+  return 'free';
+}
+
+function sblGateRender() {
+  if (typeof $ != 'function') { return; }
+  if (sblGateState() == 'free') {
+    $('.sbl-gate-off').removeAttr('disabled').removeClass('sbl-gate-off').css('opacity', '');
+    return;
+  }
+  $(SBL_GATE_SELECTORS).attr('disabled', true).addClass('sbl-gate-off').css('opacity', '0.45');
+  $('#stopBtn').removeAttr('disabled').css('opacity', '');
+}
+// --- SBL Three gates (websocket-v23, v3.5.5, Dec 13 2026) END -----
 
 function sendGcode(gcode) {
   if (gcode) {

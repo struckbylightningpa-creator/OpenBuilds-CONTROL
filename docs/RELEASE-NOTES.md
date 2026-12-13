@@ -8,6 +8,14 @@ paste-ready for a GitHub Release page.
 
 ---
 
+## v3.5.5 — local build, deployed in the shop (branch only, no release)
+
+*December 13, 2026*
+
+The live-session fix round, from Dennis's first working session on v3.5.4 and his session video: **every reading box in the Dimension Wizard capture walk now has its own Set button** (the old "set:" was a label — clicking it could never set anything); **the three gates** — the whole program is grayed out until you connect, then clear the alarm and home, and only then does it come live; **dragging a dialog moves it at the size it was** — never minimizes it, never resizes it; and the typing guard no longer eats typed digits, so numbers like 20400 type in full. Also: the capture diagram no longer swaps Z4/Z6 when Width/Length are blank, the circle-Z button says Set, and the review grid names each point's own readings. Per the publish cadence this revision lives on the `sbl-control` branch only — no tag, no release; it rolls into the next milestone publish.
+
+**Testing:** harness-v3.5.5.js — **1288 passed, 0 failed**. Deployed to the shop laptop Dec 13, 2026 (DEPLOY-V355-OK, SHA-256 verified).
+
 ## v3.5.4 — SBL Mission Control TEST RELEASE (published to GitHub)
 
 *December 13, 2026*

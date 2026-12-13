@@ -15,7 +15,7 @@ document.addEventListener("contextmenu", function(e) {
 // stock driver version (" v1.0.390 / connected to COM5"), wiping the
 // rebrand from the static HTML at runtime. The label is now a constant
 // that leads every composed title.
-var SBL_BUILD_LABEL = "SBL Mission Control v3.5.4";
+var SBL_BUILD_LABEL = "SBL Mission Control v3.5.5";
 
 // --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN --------------
 // Pure line counter for the loaded-file "Lines:" readout, which is now
@@ -1214,9 +1214,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 // dialog, created now or later, from any part of the program:
 // there are no per-dialog hooks to keep up.
 //
-// The drag only ever rewrites the dialog left/top. Its width
-// and the fit-content sizing (the v3.1.14 sbl-dialog-fit
-// class), its buttons and inputs are never touched, and the
+// The drag rewrites the dialog left/top -- and, since
+// v3.5.5, pins its width/height ONCE at drag start to the
+// size it already has, so the drag itself can never resize
+// it (the video fix in sblDragOnDown below). The fit-content
+// sizing (the v3.1.14 sbl-dialog-fit class), its buttons and
+// inputs are never touched, and the
 // drop position is clamped so the dialog can never be lost
 // off-screen: the top can never go above the top edge, and at
 // least SBL_DRAG_KEEP_PX of the dialog always stays inside
@@ -1281,12 +1284,26 @@ function sblDragDialogOf(title) {
   return null;
 }
 
-function sblDragInteractive(node, title) {
+function sblDragInteractive(node, title, dlg) {
   // A press that lands on a control inside the title (a link,
   // a button, a form field) belongs to that control, not to
-  // the drag.
+  // the drag. ONE exception (v3.5.5): the dialog's minimize
+  // button. Dennis (Dec 13 2026 ~17:56 EST): "When I tried to
+  // drag one of the dialogue windows it would auto minimize
+  // the program" -- a press landing on the minimize button
+  // started no drag (a button is a control), the pull moved
+  // nothing, and the release click minimized the dialog out
+  // from under him. Now a press on the minimize button starts
+  // the drag like any other title press; an UNMOVED press
+  // still clicks through and minimizes (the drag leaves its
+  // click alive below), and a MOVED press has its click
+  // swallowed by the capture guard further down, so a drag
+  // can never minimize anything.
   var n = node;
   while (n && n !== title) {
+    if (dlg && dlg.__sblMinBtn && n === dlg.__sblMinBtn) {
+      return false;
+    }
     var tag = (n.tagName || '').toUpperCase();
     if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || sblDragHasClass(n, 'closer')) {
       return true;
@@ -1307,12 +1324,20 @@ function sblDragOnDown(e) {
   if (!title) {
     return;
   }
-  if (sblDragInteractive(e.target, title)) {
-    return;
-  }
   var dlg = sblDragDialogOf(title);
   if (!dlg || typeof dlg.getBoundingClientRect !== 'function') {
     return;
+  }
+  if (sblDragInteractive(e.target, title, dlg)) {
+    return;
+  }
+  var onMinBtn = false;
+  if (dlg.__sblMinBtn) {
+    var nb = e.target;
+    while (nb && nb !== title) {
+      if (nb === dlg.__sblMinBtn) { onMinBtn = true; break; }
+      nb = nb.parentNode;
+    }
   }
   if (dlg.classList && typeof dlg.classList.contains === 'function' && dlg.classList.contains('sbl-minimized')) {
     return; // SBL (v3.4.1): a docked (minimized) dialog is not draggable -- restore it first.
@@ -1327,7 +1352,18 @@ function sblDragOnDown(e) {
   };
   dlg.style.left = rect.left + 'px';
   dlg.style.top = rect.top + 'px';
-  if (typeof e.preventDefault === 'function') {
+  // SBL v3.5.5 VIDEO FIX (session video 2026-12-13_17-37-50,
+  // ~1:02 in): "It's not supposed to resize when I move it."
+  // The wizard dialog's size was CSS-driven (it filled the
+  // screen); the moment a drag rewrote left/top in px, its
+  // used size collapsed to the content width (~1010 px in
+  // the video). Pin the size the dialog has at drag start,
+  // so a drag changes its place and NOTHING else. The
+  // minimize save/restore already carries the inline width,
+  // so a later minimize/restore round-trips the pinned size.
+  dlg.style.width = (sblDrag.w || rect.width || 0) + 'px';
+  dlg.style.height = (sblDrag.h || rect.height || 0) + 'px';
+  if (!onMinBtn && typeof e.preventDefault === 'function') {
     e.preventDefault();
   }
 }
@@ -1350,7 +1386,52 @@ function sblDragOnUp() {
   sblDrag = null;
 }
 
+// SBL v3.5.5: the click-after-drag guard. A press that
+// TRAVELS is a drag, not a click -- whatever it lands on.
+// These capture-phase listeners watch every press in the
+// program: if the pointer moved more than a few pixels
+// between press and release, the click the browser fires on
+// release is swallowed at the capture phase, before any
+// control's own click handler (the minimize button, the
+// closer, a docked title bar) can act on it. A dialog drag
+// is thereby structurally unable to minimize, close, or
+// restore anything; only a press that stays put clicks.
+var sblPressTrack = null; // {x, y} of the press in progress
+var sblSwallowClickUntil = 0; // swallow clicks until this time
+
+function sblDragPressDown(e) {
+  if (e && typeof e.clientX == 'number' && typeof e.clientY == 'number') {
+    sblPressTrack = { x: e.clientX, y: e.clientY };
+  }
+}
+
+function sblDragPressUp(e) {
+  if (sblPressTrack && e && typeof e.clientX == 'number' && typeof e.clientY == 'number') {
+    var dx = e.clientX - sblPressTrack.x;
+    var dy = e.clientY - sblPressTrack.y;
+    if ((dx * dx) + (dy * dy) > 36) {
+      sblSwallowClickUntil = Date.now() + 1000;
+    }
+  }
+  sblPressTrack = null;
+}
+
+function sblDragSwallowClick(e) {
+  if (Date.now() <= sblSwallowClickUntil) {
+    sblSwallowClickUntil = 0;
+    if (e) {
+      if (typeof e.stopPropagation == 'function') { e.stopPropagation(); }
+      if (typeof e.stopImmediatePropagation == 'function') { e.stopImmediatePropagation(); }
+      if (typeof e.preventDefault == 'function') { e.preventDefault(); }
+    }
+    return false;
+  }
+}
+
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('pointerdown', sblDragPressDown, true);
+  document.addEventListener('pointerup', sblDragPressUp, true);
+  document.addEventListener('click', sblDragSwallowClick, true);
   document.addEventListener('pointerdown', sblDragOnDown);
   document.addEventListener('pointermove', sblDragOnMove);
   document.addEventListener('pointerup', sblDragOnUp);
