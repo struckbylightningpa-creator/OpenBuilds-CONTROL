@@ -1,5 +1,6 @@
 var gcode;
 var loadedFileName = "";
+var loadedFileSize = 0; // bytes, when the load path knows it (per-file resume banks, main-v5)
 var editor;
 var isJogWidget = false;
 var lastJobStartTime = false;
@@ -9,27 +10,55 @@ document.addEventListener("contextmenu", function(e) {
   e.preventDefault();
 }, false);
 
+// SBL build label (Dec 8 2026): persistent header identity for Dennis's
+// build. Upstream setWindowTitle() overwrote the header span with the
+// stock driver version (" v1.0.390 / connected to COM5"), wiping the
+// rebrand from the static HTML at runtime. The label is now a constant
+// that leads every composed title.
+var SBL_BUILD_LABEL = "Struck By Lightning v3.1.12";
+
+// --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN --------------
+// Pure line counter for the loaded-file "Lines:" readout, which is now
+// surfaced at LOAD time (bottom of the DRO panel, under the job-time
+// boxes) so the operator can verify the job size before running.
+// Semantics match a text editor / ReadLine loop: every '\n' ends a
+// line, and a final line without a trailing newline still counts.
+function countGcodeLines(text) {
+  if (!text) {
+    return 0;
+  }
+  var n = 0;
+  var idx = 0;
+  while ((idx = text.indexOf('\n', idx)) !== -1) {
+    n++;
+    idx++;
+  }
+  if (text.charCodeAt(text.length - 1) !== 10) {
+    n++;
+  }
+  return n;
+}
+// --- Loaded-file line count (main-v9, Dec 9 2026) END ----------------
+
+function updateLoadedFileLines(text) {
+  var n = countGcodeLines(text || '');
+  $('.linesBox').html('Lines: ' + n.toLocaleString('en-US'));
+}
+
 function setWindowTitle(status) {
 
-  var string = ""
-
-  if (status) {
-    string += " v" + status.driver.version
-  } else if (laststatus) {
-    string += " v" + laststatus.driver.version
-  }
-
+  var string = SBL_BUILD_LABEL
 
   if (loadedFileName.length > 0) {
     string += " / " + loadedFileName
   }
 
   if (!nostatusyet && laststatus.comms.interfaces.activePort) {
-    string += " / connected to " + laststatus.comms.interfaces.activePort
+    string += " / Connected to " + laststatus.comms.interfaces.activePort
   }
 
   $('#windowtitle').html(string)
-  document.title = "OpenBuilds CONTROL" + string
+  document.title = string
 
 }
 
@@ -97,9 +126,278 @@ function getChangelog() {
 $(document).ready(function() {
 
   $('#openbuildslogosplash').fadeIn(100);
-  setTimeout(function() {
+  // SBL (main-v7, Dec 8 2026): animated splash timing. When the
+  // logo video (app-index-v21) plays, the splash stays up for the
+  // animation and fades out on the video's 'ended' event (plus the
+  // usual 500 ms fade). Three safety nets keep the splash from ever
+  // hanging the app: clicking it skips immediately; a 10 s hard
+  // timeout fades it no matter what; and if the video errors or
+  // cannot play, the static logo takes over with the main-v4 timing
+  // (100 ms fade-in, 2000 ms hold, 500 ms fade-out at 2100 ms).
+  // SBL (main-v21, v3.1.5, Dec 12 2026): the intro lasts as long
+  // as the thunder (Dennis's rule) -- see the thunder block
+  // below. Whenever the sound is present, the thunder-driven
+  // dismissal supersedes both the video's 'ended' hold and the
+  // 2100 ms static fallback.
+  var splashDismissed = false;
+  var splashFallbackTimer = null;
+  var splashHardTimer = null;
+  var splashVideo = document.getElementById('sblsplashvideo');
+  var splashImg = document.getElementById('sblsplashimg');
+
+  // SBL (main-v18, v3.1.2, Dec 12 2026): lightning crack on the
+  // splash intro -- Dennis's order, and his volume ruling is
+  // "hit it hard". It plays ONCE, as the splash appears: the jog
+  // window is created with autoplayPolicy
+  // 'no-user-gesture-required' (index-v29), so no click is
+  // needed. Playback is fire-and-forget end to end -- the Audio
+  // construction, the play() promise, and the dismiss-time pause
+  // below are each guarded, so a missing audio device or a
+  // blocked play can never delay or block the splash dismissal
+  // or app startup.
+  // SBL (main-v21, v3.1.5, Dec 12 2026): the sound is now a REAL
+  // recording -- a close strike with a rolling rumble, public
+  // domain (stephan via PDSounds / Wikimedia Commons; see
+  // src/sbl-thunder-credits.txt) -- replacing the synthesized
+  // strike (gen-thunder.py, retired) that Dennis rejected as
+  // "a snare drum for 1 second". It is mastered with headroom
+  // (peak -3 dB), not hot. And per Dennis's rule the SPLASH
+  // INTRO LASTS AS LONG AS THE THUNDER: the dismissal is
+  // scheduled from the file's own length (SBL_THUNDER_INTRO_MS,
+  // refined from the Audio element's duration when its metadata
+  // lands), so the splash never cuts the sound off and never
+  // lingers past it. Dennis's sync rule (18:56 EST): the
+  // lightning strike VISUAL hits at the exact moment the
+  // thunder CRACKS -- the flash overlay (#sblboltflash in the
+  // splash markup) fires SBL_THUNDER_CRACK_MS after the sound
+  // starts, the measured crack onset of the shipped recording,
+  // so sight and sound land together.
+  // SBL (main-v23, v3.1.6, Dec 12 2026): the recording is now
+  // Dennis's own pick from three auditions -- candidate 3, the
+  // "classic tearing crackle" ("R30-30-Classic Thunder Clap"
+  // by craigsmith, Freesound #486275, CC0; see
+  // src/sbl-thunder-credits.txt). The v3.1.5 stephan recording
+  // was "kinda lame" -- too much rain wash, not hard enough.
+  // The new clip is 6.00 s, so the splash lasts 6.00 s, and
+  // its crack lands 270 ms in, so the flash fires at 270 ms.
+  // (Prepared from Freesound's HQ preview stream: the
+  // original WAV download is login-gated.)
+  var splashThunder = null;
+  var splashThunderPlayed = false;
+  var splashThunderTimer = null;
+  var splashBoltTimer = null;
+  // Measured length of the shipped sbl-thunder.wav. The
+  // loadedmetadata refinement in armThunderDismiss replaces it
+  // with the Audio element's own duration when that lands.
+  var SBL_THUNDER_INTRO_MS = 6000;
+  // Measured crack onset of the shipped sbl-thunder.wav: the
+  // first sample reaching half the strike's peak lands 270 ms
+  // in -- the abrupt crack of the vintage clap Dennis picked,
+  // tearing into seconds of crackle behind it. The flash
+  // fires there.
+  var SBL_THUNDER_CRACK_MS = 270;
+  try {
+    splashThunder = new Audio('/img/sbl-thunder.wav');
+    splashThunder.preload = 'auto';
+    splashThunder.volume = 1.0;
+  } catch (e) {
+    splashThunder = null;
+  }
+
+  function fireBoltFlash() {
+    // The strike, seen: a hard white flash the instant the
+    // thunder cracks, decaying fast, with the short second
+    // pulse of a real lightning strobe. Fully guarded -- a
+    // missing overlay can never disturb the splash, and a
+    // splash already dismissed (click-skip) never flashes.
+    if (splashDismissed) {
+      return;
+    }
+    var boltFlash = document.getElementById('sblboltflash');
+    if (!boltFlash) {
+      return;
+    }
+    try {
+      boltFlash.style.transition = 'none';
+      boltFlash.style.opacity = '0.85';
+      void boltFlash.offsetWidth;
+      boltFlash.style.transition = 'opacity 180ms ease-out';
+      boltFlash.style.opacity = '0';
+      setTimeout(function() {
+        if (splashDismissed) {
+          return;
+        }
+        try {
+          boltFlash.style.transition = 'none';
+          boltFlash.style.opacity = '0.45';
+          void boltFlash.offsetWidth;
+          boltFlash.style.transition = 'opacity 140ms ease-out';
+          boltFlash.style.opacity = '0';
+        } catch (e) {}
+      }, 150);
+    } catch (e) {}
+  }
+
+  function playSplashThunder() {
+    if (splashThunderPlayed || !splashThunder) {
+      return;
+    }
+    splashThunderPlayed = true;
+    try {
+      splashBoltTimer = setTimeout(fireBoltFlash, SBL_THUNDER_CRACK_MS);
+    } catch (e) {}
+    try {
+      var thunderPromise = splashThunder.play();
+      if (thunderPromise && typeof thunderPromise.catch === 'function') {
+        thunderPromise.catch(function() {});
+      }
+    } catch (e) {}
+  }
+
+  playSplashThunder();
+
+  function armThunderDismiss() {
+    // Dennis's rule (v3.1.5): the splash intro lasts as long as
+    // the thunder. Schedule the dismissal from the sound's own
+    // length -- the Audio element's duration when its metadata
+    // has landed, otherwise the measured length of the shipped
+    // file. The thunder timer supersedes the 2100 ms static
+    // fallback, which would cut a 5 s strike off mid-roll; if
+    // the sound is missing entirely this never arms and the
+    // old safety nets govern, exactly as before.
+    if (splashThunderTimer || splashDismissed) {
+      return;
+    }
+    var holdMs = SBL_THUNDER_INTRO_MS;
+    if (splashThunder && isFinite(splashThunder.duration) && splashThunder.duration > 0) {
+      holdMs = Math.round(splashThunder.duration * 1000);
+    }
+    splashThunderTimer = setTimeout(dismissSplash, holdMs);
+    if (splashFallbackTimer) {
+      clearTimeout(splashFallbackTimer);
+      splashFallbackTimer = null;
+    }
+  }
+
+  if (splashThunder) {
+    try {
+      splashThunder.addEventListener('loadedmetadata', armThunderDismiss);
+    } catch (e) {}
+    if (splashThunder.readyState >= 1) {
+      armThunderDismiss();
+    } else {
+      setTimeout(armThunderDismiss, 300);
+    }
+  }
+
+  function dismissSplash() {
+    if (splashDismissed) {
+      return;
+    }
+    splashDismissed = true;
+    if (splashFallbackTimer) {
+      clearTimeout(splashFallbackTimer);
+      splashFallbackTimer = null;
+    }
+    if (splashHardTimer) {
+      clearTimeout(splashHardTimer);
+      splashHardTimer = null;
+    }
+    if (splashThunderTimer) {
+      clearTimeout(splashThunderTimer);
+      splashThunderTimer = null;
+    }
+    if (splashBoltTimer) {
+      clearTimeout(splashBoltTimer);
+      splashBoltTimer = null;
+    }
+    if (splashVideo) {
+      try {
+        splashVideo.pause();
+      } catch (e) {}
+    }
+    if (splashThunder) {
+      try {
+        splashThunder.pause();
+      } catch (e) {}
+    }
     $('#splash').fadeOut(500);
-  }, 1400)
+  }
+
+  function armStaticSplashFallback() {
+    if (!splashFallbackTimer && !splashDismissed && !splashThunderTimer) {
+      splashFallbackTimer = setTimeout(dismissSplash, 2100);
+    }
+  }
+
+  function useVideoSplash() {
+    if (splashDismissed) {
+      return;
+    }
+    if (splashFallbackTimer) {
+      clearTimeout(splashFallbackTimer);
+      splashFallbackTimer = null;
+    }
+    if (splashVideo) {
+      splashVideo.style.display = 'block';
+    }
+    if (splashImg) {
+      splashImg.style.display = 'none';
+    }
+  }
+
+  function useStaticSplash() {
+    if (splashDismissed) {
+      return;
+    }
+    if (splashVideo) {
+      splashVideo.style.display = 'none';
+    }
+    if (splashImg) {
+      splashImg.style.display = 'block';
+    }
+    armStaticSplashFallback();
+  }
+
+  armStaticSplashFallback();
+  splashHardTimer = setTimeout(dismissSplash, 10000);
+  $('#splash').on('click', dismissSplash);
+
+  if (splashVideo) {
+    splashVideo.addEventListener('playing', useVideoSplash);
+    splashVideo.addEventListener('canplay', useVideoSplash);
+    splashVideo.addEventListener('ended', function() {
+      // SBL (main-v12, v2.0.5, Dec 11 2026): hold the finished logo
+      // ~2 s before fading -- Dennis reported the splash was not
+      // pausing on the logo at the end of the animation.
+      setTimeout(dismissSplash, 2000);
+    });
+    splashVideo.addEventListener('error', useStaticSplash, true);
+    var splashSource = splashVideo.getElementsByTagName('source')[0];
+    if (splashSource) {
+      splashSource.addEventListener('error', useStaticSplash);
+    }
+    if (splashVideo.ended) {
+      dismissSplash();
+    } else if (splashVideo.error || splashVideo.networkState === 3) {
+      useStaticSplash();
+    } else if (splashVideo.readyState >= 3) {
+      useVideoSplash();
+    }
+    if (!splashDismissed && !splashVideo.ended) {
+      var splashPlayPromise = null;
+      try {
+        splashPlayPromise = splashVideo.play();
+      } catch (e) {
+        useStaticSplash();
+      }
+      if (splashPlayPromise && typeof splashPlayPromise.catch === 'function') {
+        splashPlayPromise.catch(function() {
+          useStaticSplash();
+        });
+      }
+    }
+  }
 
   initDiagnostics(); // run second time to ensure checkboxes are ticked
 
@@ -177,6 +475,7 @@ $(document).ready(function() {
         gcode = false;
       }
       parseGcodeInWebWorker(data)
+      updateLoadedFileLines(data);
       $('#controlTab').click()
       if (!webgl) {
         $('#gcodeviewertab').click();
@@ -199,7 +498,6 @@ $(document).ready(function() {
     get: function() {
       /* Call callback function here */
       socket.emit("maximize", true)
-      console.log("%c                        ", "background-image: url('https://openbuilds.com/styles/uix/uix/OpenBuildsHeader_logo.png'); font-size: 41px; background-repeat: no-repeat; background-size: 183px 41px; ");
       console.log('%cOpenBuilds CONTROL Devtools', 'font-weight: bold; font-size: 20px;color: rgb(50,80,188); text-shadow: 1px 1px 0 rgb(0,00,39)');
       console.log('%c', 'font-weight: bold; font-size: 12px;color: black; ');
       console.log('%cGeneral: Check for any errors, messages as requested by our support team', 'font-weight: bold; font-size: 12px;color: black; ');
@@ -233,6 +531,13 @@ $(document).ready(function() {
 });
 
 function runJobFile() {
+  // SBL v3.0 (design section 6.1): streaming suspends 3D rendering
+  // until the job ends (websocket.js restores it on jobComplete).
+  // This also covers the surfacing wizard's generated run, which
+  // enters through here; probing/jog/wizard setup moves never do.
+  if (typeof sblViewerJobStarted === 'function') {
+    sblViewerJobStarted();
+  }
   if (gcode) {
     var formData = new FormData();
     var blob = new Blob([gcode], {
@@ -241,6 +546,11 @@ function runJobFile() {
 
     var fileOfBlob = new File([blob], 'upload.gcode');
     formData.append("file", fileOfBlob);
+    // Per-file resume banks (main-v5): tell the backend which real file
+    // this job is, so its bank is keyed by name + size. /runjob used to
+    // drop this and every bank was captured as "job".
+    formData.append("fileName", loadedFileName || "");
+    formData.append("fileSize", String(blob.size || loadedFileSize || 0));
     var xhr = new XMLHttpRequest();
     xhr.onload = function() {
       if (xhr.status == 200) {
@@ -266,6 +576,8 @@ function runJobFile() {
 
     var fileOfBlob = new File([blob], 'upload.gcode');
     formData.append("file", fileOfBlob);
+    formData.append("fileName", loadedFileName || "");
+    formData.append("fileSize", String(blob.size || loadedFileSize || 0));
     var xhr = new XMLHttpRequest();
     xhr.onload = function() {
       if (xhr.status == 200) {
@@ -293,6 +605,47 @@ function readFile(evt) {
   // Files
   var files = evt.target.files || evt.dataTransfer.files;
 
+  // SBL PER-FILE BANKS (main-v5, Dennis's ruling Dec 8 2026, supersedes
+  // the main-v2 discard prompt): resume banks are per-file now. Loading a
+  // file NEVER prompts and NEVER discards a bank:
+  // - the banked file itself: say so; its resume point is untouched.
+  // - a file with a SHELVED bank: ask the backend to promote that bank to
+  //   the active bank, so the normal Resume Job offer points at this file.
+  // - any other file: the banked job stays saved; when this file RUNS,
+  //   the backend shelves the previous bank automatically.
+  var commsNow = (typeof laststatus !== "undefined" && laststatus && laststatus.comms) ? laststatus.comms : {};
+  var bankKeyFor = function(name, size) {
+    return (name || "job") + "|" + ((typeof size === "number" && size > 0) ? String(Math.floor(size)) : "nosize");
+  };
+  for (var bf = 0; bf < files.length; bf++) {
+    var bfKey = bankKeyFor(files[bf].name, files[bf].size);
+    if (commsNow.resumeAvailable && commsNow.resumeFileKey === bfKey) {
+      printLog("<span class='fg-darkGreen'>[ Resume Bank ]</span><span class='fg-darkGray'> This is the banked interrupted job (" + (commsNow.resumeFileName || files[bf].name) + ") - loading it does not discard the resume point. Use <b>Resume Job</b> to pick up where it stopped.</span>");
+      continue;
+    }
+    var shelfHit = null;
+    var shelf = commsNow.resumeBanks || [];
+    for (var bs = 0; bs < shelf.length; bs++) {
+      if (shelf[bs].fileKey === bfKey) {
+        shelfHit = shelf[bs];
+        break;
+      }
+    }
+    if (shelfHit) {
+      socket.emit('resumeSelectBank', {
+        fileName: files[bf].name,
+        fileSize: files[bf].size || 0
+      });
+      printLog("<span class='fg-darkGreen'>[ Resume Bank ]</span><span class='fg-darkGray'> A banked resume point for <b>" + files[bf].name + "</b> was restored (stopped at line " + shelfHit.executed + " of " + shelfHit.total + "). Use <b>Resume Job</b> to pick up where it stopped.</span>");
+    } else if (commsNow.resumeAvailable) {
+      if (!commsNow.resumeFileKey || commsNow.resumeFileKey.indexOf("job|") === 0 || commsNow.resumeFileKey.indexOf("job (resumed)") === 0) {
+        printLog("<span class='fg-darkGreen'>[ Resume Bank ]</span><span class='fg-darkGray'> A banked interrupted job is waiting (recorded before banks carried file names). If it belongs to this file, open <b>Resume Job</b> and use <b>This bank belongs to</b> to assign it to <b>" + files[bf].name + "</b>.</span>");
+      } else {
+        printLog("<span class='fg-darkGreen'>[ Resume Bank ]</span><span class='fg-darkGray'> The banked job (" + (commsNow.resumeFileName || "interrupted job") + ") stays saved - running this file shelves its resume point automatically, and you can come back to it later by loading that file again.</span>");
+      }
+    }
+  }
+
   for (var i = 0; i < files.length; i++) {
     loadFile(files[i]);
   }
@@ -307,6 +660,13 @@ function loadFile(f) {
     // if (f.name.match(/.gcode$/i)) {
     r.readAsText(f);
     r.onload = function(event) {
+      // Already-loaded warning (main-v9): the backend is the hard
+      // guard against running a file twice; this is the early
+      // heads-up in the log. Re-loading replaces the editor copy -
+      // by itself it never queues anything.
+      if (f.size > 0 && loadedFileName === f.name && loadedFileSize === f.size) {
+        printLog("<span class='fg-orange'>[ Already Loaded ]</span><span class='fg-darkGray'> <b>" + f.name + "</b> is already the loaded file - loading it again just replaces the editor copy. If it is currently running, the backend will refuse a second run submission.</span>");
+      }
       if (this.result.length > (20 * 1024 * 1024)) {
         gcode = this.result
         editor.session.setValue("File " + f.name + " is too large (" + (this.result.length / 1024).toFixed(0) + "kB) to load into the GCODE Editor. \nIf you need to edit it inside CONTROL, please use a standalone text editing application and reload it ");
@@ -315,6 +675,7 @@ function loadFile(f) {
         gcode = false;
       }
       loadedFileName = f.name;
+      loadedFileSize = (typeof f.size === "number") ? f.size : 0;
       setWindowTitle()
       if (webgl) {
         printLog(`<span class="fg-red">[ GCODE Parser ]</span><span class='fg-darkGray'> GCODE File Loaded, please wait while we render a preview... </span>`);
@@ -322,6 +683,7 @@ function loadFile(f) {
         printLog(`<span class="fg-red">[ GCODE Parser ]</span><span class='fg-darkGray'> GCODE File Loaded </span>`);
       }
       parseGcodeInWebWorker(this.result)
+      updateLoadedFileLines(this.result);
       jobNeedsHoming();
     };
     // }
@@ -580,3 +942,14 @@ function toTitleCase(str) {
     return match.toUpperCase();
   });
 }
+
+// --- SBL Mini DRO toggle (main-v14, v3.0, Dec 11 2026) BEGIN -------
+// The Mini DRO is a separate small always-on-top window owned by the
+// Electron main process (index.js); this button just asks for it.
+// Design section 6.2: X/Y/Z position + feed slider, nothing else.
+function toggleMiniDro() {
+  if (typeof socket !== 'undefined' && socket) {
+    socket.emit('toggleMiniDro');
+  }
+}
+// --- SBL Mini DRO toggle (main-v14, v3.0, Dec 11 2026) END ---------

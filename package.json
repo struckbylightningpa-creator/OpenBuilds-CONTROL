@@ -1,6 +1,6 @@
 {
   "name": "OpenBuildsCONTROL",
-  "version": "1.0.390",
+  "version": "3.1.12",
   "license": "AGPL-3.0",
   "description": "OpenBuildsCONTROL CNC Machine Host Software",
   "author": "github.com/openbuilds <support@openbuilds.com>",
@@ -8,7 +8,7 @@
     "@electron/notarize": "2.3.2"
   },
   "devDependencies": {
-    "electron": "^23.1.1",
+    "electron": "^23.3.13",
     "electron-builder": "^24.9.1",
     "electron-builder-notarize": "latest",
     "electron-rebuild": "^3.2.9",
@@ -176,5 +176,10 @@
         }
       ]
     }
+  },
+  "allowScripts": {
+    "@serialport/bindings-cpp@12.0.1": true,
+    "lzma-native@8.0.6": true,
+    "electron@23.3.13": true
   }
 }

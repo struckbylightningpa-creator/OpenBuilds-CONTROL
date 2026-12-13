@@ -256,12 +256,10 @@ select {
   color: #CE352C !important;
 }
 
-#splash {
-  z-index: 2000;
-  width: 100vw;
-  height: 100vh;
-  background-color: #000;
-}
+/* SBL main-css-v2 (Dec 8, 2026): the old #splash rule that lived here
+   (100vw x 100vh, black background) was removed - splash styling is
+   owned entirely by css/splash.css so nothing can re-impose the
+   full-screen black frame around the splash image. */
 
 .machine-profile-menu {
   border: 1px solid rgb(64, 68, 71);

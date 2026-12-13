@@ -9,18 +9,36 @@ var jogRateZ = 2000
 var jogRateA = 2000
 
 function jogOverride(newVal) {
-  if (grblParams.hasOwnProperty('$110')) {
-    jogRateX = (grblParams['$110'] * (newVal / 100)).toFixed(0);
-    jogRateY = (grblParams['$111'] * (newVal / 100)).toFixed(0);
-    jogRateZ = (grblParams['$112'] * (newVal / 100)).toFixed(0);
-
-    $('#jro').data('slider').val(newVal)
-  }
-  if (grblParams.hasOwnProperty('$113')) {
-    jogRateA = (grblParams['$113'] * (newVal / 100)).toFixed(0);
+  // SBL FIX (jog-v2): parse defensively. Upstream multiplied the raw
+  // grblParams string straight into the rate; a non-numeric settings value
+  // poisoned jogRate with NaN for the whole session (console: FNaN, error:2,
+  // no jogging possible). Only assign when the parsed max rate is finite.
+  var pct = parseFloat(newVal) / 100;
+  if (isFinite(pct)) {
+    var mx = parseFloat(grblParams['$110']);
+    var my = parseFloat(grblParams['$111']);
+    var mz = parseFloat(grblParams['$112']);
+    var ma = parseFloat(grblParams['$113']);
+    if (isFinite(mx)) jogRateX = (mx * pct).toFixed(0);
+    if (isFinite(my)) jogRateY = (my * pct).toFixed(0);
+    if (isFinite(mz)) jogRateZ = (mz * pct).toFixed(0);
+    if (isFinite(ma)) jogRateA = (ma * pct).toFixed(0);
+    if (isFinite(mx)) {
+      $('#jro').data('slider').val(newVal)
+    }
   }
   localStorage.setItem('jogOverride', newVal);
 }
+
+// SBL FIX (jog-v2): self-healing watchdog. If a jog rate ever becomes
+// non-finite (NaN from any path), restore the sane default within half a
+// second instead of leaving jogging broken until the app is restarted.
+setInterval(function() {
+  if (!isFinite(parseFloat(jogRateX))) jogRateX = 4000;
+  if (!isFinite(parseFloat(jogRateY))) jogRateY = 4000;
+  if (!isFinite(parseFloat(jogRateZ))) jogRateZ = 2000;
+  if (!isFinite(parseFloat(jogRateA))) jogRateA = 2000;
+}, 500);
 
 function setADist(newADist) {
   $("#distAAxislabel").html("A: " + newADist + " deg")
@@ -30,6 +48,7 @@ function setADist(newADist) {
 function mmMode() {
   unit = "mm";
   localStorage.setItem('unitsMode', unit);
+  sblReportDisplayUnits();
   $('#dist01label').html('0.1mm')
   $('#dist1label').html('1mm')
   $('#dist10label').html('10mm')
@@ -66,6 +85,7 @@ function mmMode() {
 function inMode() {
   unit = "in";
   localStorage.setItem('unitsMode', unit);
+  sblReportDisplayUnits();
   $('#dist01label').html('0.001"')
   $('#dist1label').html('0.01"')
   $('#dist10label').html('0.1"')
@@ -99,6 +119,28 @@ function inMode() {
     }
   }
 
+}
+
+
+// SBL (jog-v3, v3.1, Dec 12 2026): tell the server the main window's
+// units choice so the Mini DRO mirrors this window's DRO. (The Dec 12
+// defect: the Mini DRO showed mm while Dennis works in inches -- it
+// had no way to learn the app's setting.) mmMode()/inMode() report on
+// every toggle AND on startup (the document-ready block below runs
+// one of them), and the connect listener re-reports after a
+// reconnect, so the server's copy can never go stale.
+function sblReportDisplayUnits() {
+  try {
+    if (typeof socket !== 'undefined' && socket && socket.emit) {
+      socket.emit('setDisplayUnits', unit);
+    }
+  } catch (unitsReportErr) {}
+}
+
+if (typeof socket !== 'undefined' && socket && socket.on) {
+  socket.on('connect', function() {
+    sblReportDisplayUnits();
+  });
 }
 
 function cancelJog() {
@@ -440,6 +482,7 @@ $(document).ready(function() {
 
   $('.xM').on('touchstart mousedown', function(ev) {
     //console.log(ev)
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) {
       return
     }
@@ -491,6 +534,7 @@ $(document).ready(function() {
 
   $('.xP').on('touchstart mousedown', function(ev) {
     // console.log("xp down")
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) {
       return
     }
@@ -540,6 +584,7 @@ $(document).ready(function() {
   });
 
   $('.yM').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -590,6 +635,7 @@ $(document).ready(function() {
   });
 
   $('.yP').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -640,6 +686,7 @@ $(document).ready(function() {
   });
 
   $('.zM').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -690,6 +737,7 @@ $(document).ready(function() {
   });
 
   $('.zP').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -740,6 +788,7 @@ $(document).ready(function() {
   });
 
   $('.aM').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -790,6 +839,7 @@ $(document).ready(function() {
   });
 
   $('.aP').on('touchstart mousedown', function(ev) {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -970,6 +1020,7 @@ function changeStepSize(dir) {
 }
 
 function jog(dir, dist, feed = null) {
+  if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock
   if (feed) {
     socket.emit('jog', dir + ',' + dist + ',' + feed);
   } else {
@@ -978,6 +1029,7 @@ function jog(dir, dist, feed = null) {
 }
 
 function jogXY(xincrement, yincrement, feed = null) {
+  if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock
   var data = {
     x: xincrement,
     y: yincrement,

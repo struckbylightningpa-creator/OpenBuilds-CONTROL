@@ -1,6 +1,116 @@
 var buttonsarray = []
 var macroCodeType = "gcode"
 
+// --- SBL Macro Run Confirmation (macros-v2, v2.0.6, Dec 11 2026) BEGIN ---
+// WHY THIS EXISTS (Dennis's call, Dec 11 2026): before this change, a
+// macro ran INSTANTLY on a single click -- no confirmation, and no
+// preview of what was about to run. Dennis flagged the Macros tab as
+// "kinda dangerous": a stray click, or an unverified macro (worst case
+// a JavaScript macro, whose machine moves are not visible at a glance),
+// could move the machine unexpectedly. He approved this gate the same
+// day, in line with his standing design rule for this build: "the
+// program asks; the program remembers." With the setting ON, every
+// manual macro run -- a Macros-tab button click AND a macro keyboard
+// shortcut (keyboard.js routes through runMacro too) -- first asks
+// "Run macro '<name>'?" and NOTHING is sent to the machine until he
+// confirms. Cancel sends nothing. The setting persists in localStorage
+// ('sblMacroConfirm' = 'on'/'off', the same mechanism viewer.js uses
+// for 'sbl3dRendering') and defaults to ON: safety is the point of the
+// feature. It can be turned off with the "Confirm before running a
+// macro" switch at the bottom of the Macros tab.
+// Deliberate exemption: macros flagged "Run on startup" still execute
+// automatically at launch. That is an explicit per-macro opt-in made in
+// the macro editor, and runMacro still refuses to run such a macro
+// manually, exactly as before this change.
+var macroConfirmEnabled = true;
+
+function macroConfirmInitFromStorage() {
+  var stored = null;
+  try {
+    stored = localStorage.getItem('sblMacroConfirm');
+  } catch (macroConfirmErr) {
+    stored = null;
+  }
+  macroConfirmEnabled = (stored !== 'off');
+  return macroConfirmEnabled;
+}
+
+function macroConfirmApplyUI() {
+  var toggle = document.getElementById('sblMacroConfirmToggle');
+  if (toggle) {
+    toggle.checked = macroConfirmEnabled;
+  }
+}
+
+function setMacroConfirm(enabled) {
+  macroConfirmEnabled = !!enabled;
+  try {
+    localStorage.setItem('sblMacroConfirm', macroConfirmEnabled ? 'on' : 'off');
+  } catch (macroConfirmErr) {}
+  macroConfirmApplyUI();
+  if (macroConfirmEnabled) {
+    printLog("<span class='fg-darkCobalt'>[ Macros ] </span><span class='fg-green'>Confirm before running a macro: ON - the program will ask before a macro moves the machine.</span>")
+  } else {
+    printLog("<span class='fg-darkCobalt'>[ Macros ] </span><span class='fg-darkOrange'>Confirm before running a macro: OFF - macros run instantly on click, as they did before v2.0.6.</span>")
+  }
+}
+
+function confirmRunMacro(macro, runFn) {
+  if (!macroConfirmEnabled) {
+    runFn();
+    return;
+  }
+  Metro.dialog.create({
+    title: "<i class='fas fa-play'></i> Run Macro",
+    content: "Run macro '<b>" + macro.title + "</b>'?",
+    clsDialog: "dark",
+    actions: [{
+        caption: "Cancel",
+        cls: "js-dialog-close",
+        onclick: function() {
+          // Cancel means cancel: nothing is sent, nothing executes.
+        }
+      },
+      {
+        caption: "Run",
+        cls: "js-dialog-close success",
+        onclick: function() {
+          runFn();
+        }
+      }
+    ]
+  });
+}
+
+// Single dispatch for EVERY manual macro run: the Macros-tab buttons
+// and the keyboard shortcuts in keyboard.js both call runMacro, so the
+// confirmation gate cannot be bypassed by choosing a different path.
+function runMacro(macro) {
+  if (!macro) {
+    return;
+  }
+  if (macro.codetype == "javascript") {
+    if (macro.jsrunonstartup) {
+      var toast = Metro.toast.create;
+      toast("Macro: <b>" + macro.title + "</b> is an autorun macro, it runs when CONTROL starts. You cannot run it using the button. You can edit or delete it using the <i class='fas fa-cogs'></i> Edit Macro tool", null, 3000, "bg-darkRed fg-white")
+      return;
+    }
+    confirmRunMacro(macro, function() {
+      executeJS(macro.javascript);
+    });
+  } else {
+    confirmRunMacro(macro, function() {
+      sendGcode(macro.gcode);
+    });
+  }
+}
+
+$(function() {
+  macroConfirmInitFromStorage();
+  macroConfirmApplyUI();
+});
+// --- SBL Macro Run Confirmation (macros-v2, v2.0.6, Dec 11 2026) END ---
+
 
 function populateMacroButtons(firstRun) {
 
@@ -28,7 +138,7 @@ function populateMacroButtons(firstRun) {
     }
     if (codetype == "gcode") {
       var button = `
-      <button id="macroBtn` + i + `" class="macrobtn m-1 command-button command-button-macro drop-shadow outline ` + buttonsarray[i].class + `" title="` + buttonsarray[i].tooltip + `" oncontextmenu="macroContextMenu(` + i + `)" onclick="sendGcode('` + buttonsarray[i].gcode.replace(/(\r\n|\n|\r)/gm, "\\n") + `');">
+      <button id="macroBtn` + i + `" class="macrobtn m-1 command-button command-button-macro drop-shadow outline ` + buttonsarray[i].class + `" title="` + buttonsarray[i].tooltip + `" oncontextmenu="macroContextMenu(` + i + `)" onclick="runMacro(buttonsarray[` + i + `]);">
         <span class="` + buttonsarray[i].icon + ` icon"></span>
         <span class="caption mt-2">
           ` + buttonsarray[i].title + `
@@ -41,7 +151,7 @@ function populateMacroButtons(firstRun) {
     } else if (codetype == "javascript") {
       // Future JS Macros here
       var button = `
-      <button id="macroBtn` + i + `" class="macrobtn m-1 command-button command-button-macro drop-shadow outline ` + buttonsarray[i].class + `" title="` + buttonsarray[i].tooltip + `" oncontextmenu="macroContextMenu(` + i + `)" onclick="runJsMacro('` + i + `');">
+      <button id="macroBtn` + i + `" class="macrobtn m-1 command-button command-button-macro drop-shadow outline ` + buttonsarray[i].class + `" title="` + buttonsarray[i].tooltip + `" oncontextmenu="macroContextMenu(` + i + `)" onclick="runMacro(buttonsarray[` + i + `]);">
         <span class="` + buttonsarray[i].icon + ` icon"></span>
         <span class="caption mt-2">
           ` + buttonsarray[i].title + `
@@ -88,6 +198,10 @@ function populateMacroButtons(firstRun) {
 
   <small><i class="fas fa-info-circle"></i>  Right click your Macro buttons to edit/sort/delete/export</small>
 
+  <hr>
+
+  <span class="button dark" style="cursor: default;" title="When ON, running a macro (button click or keyboard shortcut) asks 'Run macro ...?' first and nothing is sent to the machine until you confirm. Turn OFF only if you want macros to run instantly on click, as they did before v2.0.6."><input type="checkbox" id="sblMacroConfirmToggle" checked onchange="setMacroConfirm(this.checked);" style="vertical-align: middle;" /> <label for="sblMacroConfirmToggle" style="vertical-align: middle; cursor: pointer;">Confirm before running a macro</label></span>
+
 
   `
   $("#macros").append(button);
@@ -98,6 +212,7 @@ function populateMacroButtons(firstRun) {
   }
 
   localStorage.setItem('macroButtons', JSON.stringify(buttonsarray));
+  macroConfirmApplyUI();
 }
 
 function edit(i, evt) {
@@ -400,13 +515,11 @@ function editorJavascriptMode() {
 }
 
 function runJsMacro(i) {
-  console.log("Running: ", buttonsarray[i].javascript)
-  if (!buttonsarray[i].jsrunonstartup) {
-    executeJS(buttonsarray[i].javascript)
-  } else {
-    var toast = Metro.toast.create;
-    toast("Macro: <b>" + buttonsarray[i].title + "</b> is an autorun macro, it runs when CONTROL starts. You cannot run it using the button. You can edit or delete it using the <i class='fas fa-cogs'></i> Edit Macro tool", null, 3000, "bg-darkRed fg-white")
-  }
+  // SBL (macros-v2, v2.0.6, Dec 11 2026): kept as a thin wrapper so any
+  // existing caller still works -- it now routes through the same
+  // confirm-before-run gate as every other run path. See the WHY
+  // comment in the feature block at the top of this file.
+  runMacro(buttonsarray[i]);
 }
 
 function executeJS(js) {

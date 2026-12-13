@@ -156,15 +156,14 @@ function bindKeys() {
 
           var macro = searchMacro("macrokeyboardshortcut", newVal, buttonsarray)
           console.log(macro)
-          if (macro && macro.codetype == "gcode") {
-            sendGcode(macro.gcode); // TODO change to runMacro with JS
-          } else if (macro && macro.codetype == "javascript") {
-            if (!macro.jsrunonstartup) {
-              executeJS(macro.javascript)
-            } else {
-              var toast = Metro.toast.create;
-              toast("Macro: <b>" + macro.title + "</b> is an autorun macro, it runs when CONTROL starts. You cannot run it using the button. You can edit or delete it using the <i class='fas fa-cogs'></i> Edit Macro tool", null, 3000, "bg-darkRed fg-white")
-            }
+          if (macro) {
+            // SBL (keyboard-v2, v2.0.6, Dec 11 2026): keyboard shortcuts
+            // route through runMacro (macros.js) -- the same
+            // confirm-before-run gate as the Macros-tab buttons. See
+            // the WHY comment at the top of macros.js: before this, a
+            // shortcut executed the macro instantly, so the gate could
+            // have been bypassed by pressing a key instead of clicking.
+            runMacro(macro);
           } else {
             printLog("<span class='fg-red'>[ ERROR ]</span>  <span class='fg-red'>Macro not found for " + newVal + "</span>")
           }

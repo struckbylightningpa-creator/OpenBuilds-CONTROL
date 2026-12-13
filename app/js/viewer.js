@@ -372,14 +372,210 @@ function init3D() {
     console.log('No WebGL Support found on this computer! Disabled 3D Viewer - Sorry!');
     printLog("<span class='fg-darkRed'>[ ERROR ]</span>  <span class='fg-darkRed'>No WebGL Support found on this computer! Disabled 3D Viewer - Sorry!</span>")
     printLog("<span class='fg-darkRed'>[ ERROR ]</span>  <span class='fg-darkRed'>" + getWebGLErrorMessage() + "</span>")
-    $('#gcodeviewertab').hide()
-    $('#consoletab').click()
+    // SBL viewer-v5 (Dec 8 2026): NEVER hide the Viewer tab. Upstream hid it
+    // here (and force-clicked the console tab), which is why Dennis's launch
+    // showed only Log / Macros / GCODE Editor. His design keeps the strip
+    // constant -- Log / Serial Console, Macros, GCODE Editor, Viewer --
+    // regardless of WebGL state; if GL is unavailable the pane itself
+    // carries the explanation instead.
+    $('#renderArea').html("<div style='padding: 20px;' class='fg-darkRed'>3D Viewer unavailable: no WebGL support was detected on this computer.</div>")
     return false;
   };
 
 }
 
+// --- SBL viewer-v4: viewer renders only while its tab is active ---
+// On this 2-core shop PC the viewer renders through SwiftShader (software GL),
+// and its continuous render loop starves the G-code streamer, causing Z stutter
+// mid-carve (A/B proven Dec 8 2026: minimizing the app, which halts
+// requestAnimationFrame, removed the stutter). Dennis's design (Dec 8 2026,
+// supersedes the v3 run-state gate): the 3D viewer lives in its own "Viewer"
+// tab alongside Log / Macros / GCODE Editor, and it renders ONLY while that
+// tab is the active one. On any other tab the viewer does not run at all --
+// zero renderer.render() calls -- regardless of job state. If he selects the
+// Viewer tab mid-run, it renders live (his explicit choice).
+// Tab state: the Metro ribbonmenu shows/hides the tab sections (inline style /
+// class on #tab-three), and every switch path -- user clicks and the
+// programmatic .click() calls in main.js / websocket.js -- funnels through
+// that, so a MutationObserver on the pane catches all of them. A click
+// fallback and a slow periodic re-check cover any missed signal. Fails open
+// (renders) if the pane can't be found, so stock behavior is never broken.
+var viewerTabActive = false;
+var viewerFrameCount = 0;
+
+function viewerPaneIsVisible() {
+  var pane = document.getElementById('tab-three');
+  if (!pane) {
+    return true;
+  }
+  return window.getComputedStyle(pane).display !== 'none';
+}
+
+function viewerRefreshTabState() {
+  var nowVisible = viewerPaneIsVisible();
+  if (nowVisible && !viewerTabActive) {
+    viewerTabActive = true;
+    // The pane had zero size while hidden: re-fit renderer/camera before the
+    // next frame so the first frame isn't stretched or blank. (The tab link's
+    // own onclick also calls fixRenderSize(); this covers programmatic
+    // switches too.)
+    fixRenderSize();
+  } else {
+    viewerTabActive = nowVisible;
+  }
+}
+
+$(function() {
+  var pane = document.getElementById('tab-three');
+  viewerTabActive = viewerPaneIsVisible();
+  if (pane && window.MutationObserver) {
+    new MutationObserver(viewerRefreshTabState).observe(pane, {
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+  }
+  $('#controlLogs .tabs-holder a').on('click', function() {
+    setTimeout(viewerRefreshTabState, 0);
+  });
+  // Metro may activate the default tab after this handler runs; re-check once.
+  setTimeout(viewerRefreshTabState, 500);
+});
+
+// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) BEGIN ---
+// Dennis asked for a switch on the Viewer tab itself: "give me an option
+// on the 3D view tab to turn off the rendering." The continuous render
+// loop is what burdens a weak GPU / software-GL while cutting (see the
+// viewer-v2..v5 notes). With rendering OFF, animate() returns before
+// scheduling anything: zero requestAnimationFrame callbacks and zero
+// renderer.render() calls until he turns it back on. Machine control,
+// the DRO and job streaming never pass through the viewer and are
+// completely unaffected. The preference persists in localStorage
+// ('sbl3dRendering' = 'on'/'off'), the same mechanism this file already
+// uses for 'unitsMode'; default is ON.
+var viewerRenderingEnabled = true;
+var viewerAnimLoopAlive = false;
+
+function viewerRenderingInitFromStorage() {
+  var stored = null;
+  try {
+    stored = localStorage.getItem('sbl3dRendering');
+  } catch (viewerPrefErr) {
+    stored = null;
+  }
+  viewerRenderingEnabled = (stored !== 'off');
+  return viewerRenderingEnabled;
+}
+
+function viewerRenderingApplyUI() {
+  var toggle = document.getElementById('sblRenderingToggle');
+  if (toggle) {
+    toggle.checked = viewerRenderingEnabled;
+  }
+  var area = document.getElementById('renderArea');
+  if (area) {
+    area.style.display = viewerRenderingEnabled ? '' : 'none';
+  }
+  var overlay = document.getElementById('overlayimg');
+  if (overlay) {
+    overlay.style.display = viewerRenderingEnabled ? '' : 'none';
+  }
+  var msg = document.getElementById('sblRenderingOffMsg');
+  if (msg) {
+    msg.style.display = viewerRenderingEnabled ? 'none' : '';
+  }
+  viewerAutoSuspendApplyUI();
+}
+
+function setViewerRendering(enabled) {
+  viewerRenderingEnabled = !!enabled;
+  try {
+    localStorage.setItem('sbl3dRendering', viewerRenderingEnabled ? 'on' : 'off');
+  } catch (viewerPrefErr) {}
+  viewerRenderingApplyUI();
+  if (viewerRenderingEnabled) {
+    // Restart cleanly: re-fit first (the pane had zero size while
+    // hidden), then re-enter the loop if it had stopped. The loaded
+    // model never left the scene, so the view restores as it was --
+    // no file reload, no app restart.
+    fixRenderSize();
+    if (!viewerAnimLoopAlive && !viewerAutoSuspended && typeof renderer !== 'undefined' && renderer && !pauseAnimation) {
+      animate();
+    }
+    printLog("<span class='fg-darkCobalt'>[ 3D Viewer ] </span><span class='fg-green'>Rendering ON</span>")
+  } else {
+    printLog("<span class='fg-darkCobalt'>[ 3D Viewer ] </span><span class='fg-darkOrange'>Rendering OFF - the 3D view is paused to keep the computer responsive. Machine control and job streaming are unaffected.</span>")
+  }
+}
+
+$(function() {
+  viewerRenderingInitFromStorage();
+  viewerRenderingApplyUI();
+});
+// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) END ---
+
+// --- SBL 3D Rendering Auto-Suspend (viewer-v7, v3.0, Dec 11 2026) BEGIN ---
+// Design section 6.1 (ruled Dec 11 2026): while a job is STREAMING,
+// the 3D render loop suspends itself — the same GPU/CPU relief as
+// the manual switch, but automatic, and it restores itself when the
+// job ends (any end: finish, stop, alarm). The manual switch stays
+// the operator's own choice and is never overridden: effective
+// rendering = manual ON && not auto-suspended. websocket.js and
+// main.js call sblViewerJobStarted() when a job starts streaming
+// (fresh run, guided resume, manual resume — the surfacing wizard's
+// generated run enters through runJobFile too) and
+// sblViewerJobEnded() on every jobComplete, plus a status-mirror
+// safety net. Short moves — jogging, probing, wizard setup — never
+// pass through those hooks, so they never suspend.
+var viewerAutoSuspended = false;
+
+function viewerRenderingEffective() {
+  return viewerRenderingEnabled && !viewerAutoSuspended;
+}
+
+function viewerAutoSuspendApplyUI() {
+  var msg = document.getElementById('sblRenderingPausedMsg');
+  if (msg) {
+    msg.style.display = (viewerAutoSuspended && viewerRenderingEnabled) ? '' : 'none';
+  }
+}
+
+function sblViewerJobStarted() {
+  if (viewerAutoSuspended) {
+    return;
+  }
+  viewerAutoSuspended = true;
+  viewerAutoSuspendApplyUI();
+  if (viewerRenderingEnabled) {
+    printLog("<span class='fg-darkCobalt'>[ 3D Viewer ] </span><span class='fg-darkOrange'>Rendering paused while the job runs \u2014 it restores itself when the job ends.</span>")
+  }
+}
+
+function sblViewerJobEnded() {
+  if (!viewerAutoSuspended) {
+    return;
+  }
+  viewerAutoSuspended = false;
+  viewerAutoSuspendApplyUI();
+  if (viewerRenderingEnabled) {
+    fixRenderSize();
+    if (!viewerAnimLoopAlive && typeof renderer !== 'undefined' && renderer && !pauseAnimation) {
+      animate();
+    }
+    printLog("<span class='fg-darkCobalt'>[ 3D Viewer ] </span><span class='fg-green'>Rendering restored \u2014 the job has ended.</span>")
+  }
+}
+// --- SBL 3D Rendering Auto-Suspend (viewer-v7, v3.0, Dec 11 2026) END ---
+
+
 function animate() {
+  // SBL viewer-v6 (v2.0.5): rendering toggled OFF -> the loop stops here.
+  // Nothing is rescheduled and nothing renders until setViewerRendering(true)
+  // restarts the loop; see the toggle block above.
+  if (!viewerRenderingEffective()) {
+    viewerAnimLoopAlive = false;
+    return;
+  }
+  viewerAnimLoopAlive = true;
   if (!pauseAnimation) {
     camera.updateMatrixWorld();
     simAnimate()
@@ -402,7 +598,20 @@ function animate() {
       requestAnimationFrame(animate);
     }, 60);
 
-    renderer.render(scene, camera);
+    // SBL viewer-v4 gate: render only while the Viewer tab is active. On any
+    // other tab, zero renderer.render() calls, whatever the job state.
+    // Slow self-heal: re-verify tab state about once a second in case a tab
+    // switch ever slips past the observer (one style read/sec is negligible).
+    viewerFrameCount++;
+    if (viewerFrameCount >= 60) {
+      viewerFrameCount = 0;
+      viewerRefreshTabState();
+    }
+    if (viewerTabActive) {
+      renderer.render(scene, camera);
+    }
+  } else {
+    viewerAnimLoopAlive = false;
   }
 }
 

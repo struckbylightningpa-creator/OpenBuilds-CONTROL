@@ -178,6 +178,7 @@ var ip = require("ip");
 const Evilscan = require('evilscan');
 
 var md5 = require('md5');
+var crypto = require('crypto'); // Duplicate-Job Guard (index-v19): SHA-256 content fingerprints
 var _ = require('lodash');
 var formidable = require('formidable')
 var lastsentuploadprogress = 0;
@@ -191,9 +192,38 @@ electronApp.setAppUserModelId("openbuilds.control")
 const {
   dialog
 } = require('electron')
-electronApp.commandLine.appendSwitch('ignore-gpu-blacklist')
-electronApp.commandLine.appendSwitch('enable-gpu-rasterization')
-electronApp.commandLine.appendSwitch('enable-zero-copy')
+// Software-GL (SBL, Dec 7 2026; default-on in this build, Dec 8 2026):
+// on machines whose GPU / driver cannot give Chromium a WebGL context
+// at all (ancient cards on legacy drivers - the 3D viewer then errors
+// 'WebGL not supported'), routing rendering through ANGLE + SwiftShader
+// (CPU software rendering) makes WebGL work. Probed on Dennis's shop PC
+// Dec 8 2026: GeForce 210 gives NO WebGL context with the stock GPU
+// switches, and a full SwiftShader context with these. This used to be
+// opt-in via CONTROL_SOFTWARE_GL=1, but that variable did not reliably
+// reach the launched process (the Dec 8 launch ran without it, WebGL
+// failed, and upstream code hid the Viewer tab). This test build is
+// specific to that PC, so software GL is now the default; setting
+// CONTROL_SOFTWARE_GL=0 explicitly opts back into the stock switches.
+if (process.env.CONTROL_SOFTWARE_GL != '0') {
+  electronApp.commandLine.appendSwitch('ignore-gpu-blacklist')
+  electronApp.commandLine.appendSwitch('use-angle', 'swiftshader')
+  electronApp.commandLine.appendSwitch('disable-gpu-sandbox')
+} else {
+  electronApp.commandLine.appendSwitch('ignore-gpu-blacklist')
+  electronApp.commandLine.appendSwitch('enable-gpu-rasterization')
+  electronApp.commandLine.appendSwitch('enable-zero-copy')
+}
+
+// SBL (index-v15): no-GPU-process variant, built for Dennis's A/B test
+// Dec 8 2026. Paired CPU samples on the same carve: minimized (smooth)
+// GPU process 0% / total 15-28%; maximized (stuttering) GPU process
+// 169% / total 99% - Chromium's GPU process software-rasterizes the
+// whole window on this blocklisted GeForce 210 and starves the G-code
+// streamer's timing. Disabling hardware acceleration removes the GPU
+// process entirely; compositing folds into the renderer. The GL switch
+// block above is inert in this mode. Known trade-off: WebGL (the 3D
+// viewer) is expected to be unavailable in this variant.
+electronApp.disableHardwareAcceleration()
 
 if (isElectron()) {
   debug_log("Local User Data: " + electronApp.getPath('userData'))
@@ -208,91 +238,1918 @@ var forceQuit
 var appIcon = null,
   jogWindow = null,
   mainWindow = null
-var autoUpdater
-
-
-var updateIsDownloading = false;
-if (isElectron()) {
-  autoUpdater = require("electron-updater").autoUpdater
-  var availversion = '0.0.0'
-
-  autoUpdater.on('checking-for-update', () => {
-    var string = 'Starting update... Please wait';
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-  })
-  autoUpdater.on('update-available', (ev, info) => {
-    updateIsDownloading = true;
-    var string = "Starting Download: v" + ev.version;
-    availversion = ev.version
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-    debug_log(JSON.stringify(ev))
-  })
-  autoUpdater.on('update-not-available', (ev, info) => {
-    var string = 'Update not available. Installed version: ' + require('./package').version + " / Available version: " + ev.version + ".\n";
-    if (require('./package').version === ev.version) {
-      string += "You are already running the latest version!"
-    }
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-    debug_log(JSON.stringify(ev))
-  })
-  autoUpdater.on('error', (ev, err) => {
-    if (err) {
-      var string = 'Error in auto-updater: \n' + err.split('SyntaxError')[0];
-    } else {
-      var string = 'Error in auto-updater';
-    }
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-  })
-  autoUpdater.on('download-progress', (ev, progressObj) => {
-    updateIsDownloading = true;
-    var string = 'Download update ... ' + ev.percent.toFixed(1) + '%';
-    debug_log(string)
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-    io.sockets.emit('updateprogress', ev.percent.toFixed(0));
-  })
-
-  autoUpdater.on('update-downloaded', (info) => {
-    var string = "New update ready";
-    var output = {
-      'command': 'autoupdate',
-      'response': string
-    }
-    io.sockets.emit('updatedata', output);
-    io.sockets.emit('updateready', availversion);
-    // repeat every minute
-    setTimeout(function() {
-      io.sockets.emit('updateready', availversion);
-    }, 1000 * 60 * 60 * 8) // 8hrs before alerting again if it was snoozed
-    updateIsDownloading = false;
-  });
-} else {
-  debug_log("Running outside Electron: Disabled AutoUpdater")
-}
+// ---------------------------------------------------------------------------
+// SBL v3.1.1 (Dennis, Dec 12 2026): the OpenBuilds auto-updater
+// plumbing is REMOVED -- no updater require, no update event
+// wiring, no update socket hooks (cut further below). SBL builds
+// ship as verified file sets; the
+// in-program update finder Dennis asked for is a separate v3.2
+// item and does not reuse any of this code.
+// ---------------------------------------------------------------------------
 
 if (isElectron()) {
   var uploadsDir = electronApp.getPath('userData') + '/upload/';
 } else {
   var uploadsDir = process.env.APPDATA || (process.platform == 'darwin' ? process.env.HOME + 'Library/Preferences' : '/var/local')
+}
+
+// ---------------------------------------------------------------------------
+// E-Stop Job Resume — contributed by Dennis Schall (Struck by Lightning
+// Designs), https://github.com/struckbylightningpa-creator
+// While a job runs, the queued G-code and the count of CONFIRMED EXECUTED
+// lines (sent minus still buffered in Grbl) are banked to disk. An e-stop,
+// a crash, or a power cut can no longer take the job with it: afterwards
+// the operator homes the machine, re-zeros (e.g. a fresh bit), and resumes
+// from the last safe retract with the modal state rebuilt. Re-entry moves
+// X, then Y, then Z — axis by axis, never a diagonal sweep.
+// ---------------------------------------------------------------------------
+var resumeEngine = null;
+try {
+  resumeEngine = require('./resume-engine.js');
+} catch (resumeEngineErr) {
+  debug_log('E-Stop Job Resume engine unavailable: ' + resumeEngineErr.message);
+}
+var resumeStateDir = isElectron() ? electronApp.getPath('userData') : (process.env.APPDATA || process.env.HOME || '/tmp');
+var resumeStateFile = path.join(resumeStateDir, 'job-resume-state.json');
+var resumeQueueFile = path.join(resumeStateDir, 'job-resume-queue.txt');
+var resumeJobMeta = null; // {fileName, total, startedAt} for the job being captured
+var resumeRestored = false;
+
+// --- Per-file resume banks / suspended-job library (index-v16, Dec 8 2026)
+// Dennis's scenario: carve file A, stop it, carve file B, come back to A
+// and resume exactly where A left off. Until now the bank held ONE job:
+// starting another job overwrote it, and the frontend had to prompt to
+// discard it. Now the bank being replaced is automatically SHELVED into a
+// per-file store (metadata in job-resume-banks.json, one queue file per
+// bank next to it) and promoted back to the active bank when its file is
+// loaded again. The active bank files above stay the single live bank, so
+// every existing mechanism (async coalesced writes, generation discipline,
+// resumeLastJob reading those files) is untouched.
+// Bank key: file name + file size when the size is known (Dennis names
+// many carves identically, e.g. "3D roughing", and the stored G-code line
+// content makes the resume itself safe; the size keeps same-named exports
+// apart). Name-only fallback when no size ever reached the backend.
+var resumeBanksFile = path.join(resumeStateDir, 'job-resume-banks.json');
+var resumeJobLogFile = path.join(resumeStateDir, 'job-log.json');
+// --- Projects + Carve Database wiring (index-v23, v3.0, Dec 11 2026) BEGIN ---
+// The engine lives in projects-engine.js (same folder as this file);
+// its SQLite driver is vendored in sbl-sqljs/. Design (fully ruled by
+// Dennis, Dec 9-11 2026): v21-projects-design-draft.md. If the engine
+// fails to start, Projects is simply unavailable — job control is
+// never affected.
+var projectsEngine = null;
+try {
+  projectsEngine = require('./projects-engine.js').createEngine();
+  projectsEngine.init({
+    stateDir: resumeStateDir,
+    log: function(projectsLogMsg) {
+      debug_log(projectsLogMsg);
+    }
+  }).then(function() {
+    projectsPublishStatus();
+  }).catch(function(projectsInitErr) {
+    debug_log('[Projects] engine failed to start: ' + projectsInitErr.message);
+    projectsEngine = null;
+  });
+} catch (projectsRequireErr) {
+  debug_log('[Projects] engine unavailable: ' + projectsRequireErr.message);
+  projectsEngine = null;
+}
+
+// Mirror the active project run into the broadcast status so the
+// frontend (e.g. the startup recovery prompt) can name the project
+// and step a banked job belongs to.
+function projectsPublishStatus() {
+  try {
+    status.comms.projectsActive = (projectsEngine && projectsEngine.getActiveRunInfo) ? projectsEngine.getActiveRunInfo() : null;
+  } catch (projectsStatusErr) {}
+}
+
+// Record a project step's outcome when a job ends. On a genuine
+// finish this runs BEFORE resumeCaptureClear() deletes the queue
+// snapshot: an armed wizard capture reads that snapshot to save the
+// surfacing pass as the project's flatten step (design Q5).
+function projectsNoteStepOutcome(outcome, totalElapsedMs) {
+  if (!projectsEngine || !resumeJobMeta) {
+    return;
+  }
+  try {
+    if (outcome === 'finished' && projectsEngine.wizardCaptureArmed()) {
+      try {
+        var wizardQueueText = fs.existsSync(resumeQueueFile) ? fs.readFileSync(resumeQueueFile, 'utf8') : '';
+        if (wizardQueueText) {
+          var wizardSaved = projectsEngine.noteWizardJobFinished(wizardQueueText);
+          if (wizardSaved) {
+            io.sockets.emit('projectsWizardStepSaved', {
+              id: wizardSaved.projectId,
+              ok: true,
+              fileName: wizardSaved.fileName
+            });
+          }
+        }
+      } catch (wizardCaptureErr) {
+        debug_log('[Projects] wizard capture failed: ' + wizardCaptureErr.message);
+      }
+    }
+    projectsEngine.noteStepOutcome({
+      fileName: String(resumeJobMeta.fileName || '').replace(/(\s\(resumed\))+$/, ''),
+      fileSize: (typeof resumeJobMeta.fileSize === 'number') ? resumeJobMeta.fileSize : null,
+      outcome: outcome,
+      elapsedMs: (typeof totalElapsedMs === 'number') ? totalElapsedMs : null
+    });
+    projectsPublishStatus();
+  } catch (projectsOutcomeErr) {
+    debug_log('[Projects] step outcome recording failed: ' + projectsOutcomeErr.message);
+  }
+}
+
+// --- Mini DRO window (design section 6.2, index-v23, v3.0) ----------
+// A small always-on-top window (~3in x 3in) showing the X/Y/Z work
+// position and a feed-override slider. The Dec 11 2026 ruling was
+// NO hold / resume buttons; Dennis REVERSED it Dec 12 2026 (16:40 /
+// 16:43 EST, still inside v3.1.1): the panel now carries Pause AND
+// Resume, emitting the exact socket events the main window's own
+// ribbon buttons emit ('pause' / 'resume'), so both windows drive
+// the one server-side pause() / unpause() path. Still NO stop
+// control. It loads app/minidro.html from this same web server;
+// position arrives on the normal status stream. Bounds persist
+// across launches in minidro-bounds.json.
+var miniDroWindow = null;
+var miniDroBoundsFile = path.join(resumeStateDir, 'minidro-bounds.json');
+
+function miniDroLoadBounds() {
+  try {
+    if (fs.existsSync(miniDroBoundsFile)) {
+      var parsedBounds = JSON.parse(fs.readFileSync(miniDroBoundsFile, 'utf8'));
+      if (parsedBounds && typeof parsedBounds.width === 'number' && typeof parsedBounds.height === 'number') {
+        return parsedBounds;
+      }
+    }
+  } catch (miniDroBoundsErr) {}
+  return null;
+}
+
+function miniDroSaveBounds() {
+  try {
+    if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+      resumeWriteFileAtomic(miniDroBoundsFile, JSON.stringify(miniDroWindow.getBounds()), true);
+    }
+  } catch (miniDroSaveErr) {}
+}
+
+
+// --- SBL Mini DRO Bounds (index-v28, v3.1.1, Dec 12 2026) BEGIN ---
+// v3.1.1 height fix (Dennis, Dec 12 2026, live on v3.1.0: "The mini
+// Dro needs to be a little taller I'm getting a scroll bar"). Two
+// causes: (1) the v3.1 progress line brought the content to ~296 px
+// of viewport, and a framed window at the 316 default only yields
+// ~283 px of viewport -- overflow even at the default; (2) bounds
+// saved under v3.0.0 (~288) overrode the v3.1 default entirely.
+// The Pause/Resume button row added later the same day (Dennis,
+// 16:40/16:43 EST) brings the content to ~354 px of viewport, and
+// the window's menu bar is removed outright (his 16:42 order: no
+// File/Edit/View/Window/Help on this window), so the window chrome
+// is title bar + borders only (~33 px). Fix: the default height
+// is 428 (~395 px of viewport, ~41 px of slack over the content),
+// the window minimum is 400 (a ~367 px viewport floor, always
+// above the content), and saved bounds run through the migration
+// below: a saved height under the 400 minimum is raised to the 428
+// default, while width and position are kept exactly as saved.
+// The raised height then persists through the existing
+// moved/resized save, so the migration runs once.
+var SBL_MINIDRO_DEFAULT_HEIGHT = 428;
+var SBL_MINIDRO_MIN_HEIGHT = 400;
+function sblMiniDroMigrateBounds(savedBounds) {
+  var bounds = {
+    width: 288,
+    height: SBL_MINIDRO_DEFAULT_HEIGHT
+  };
+  if (!savedBounds) {
+    return bounds;
+  }
+  if (typeof savedBounds.width === 'number') {
+    bounds.width = savedBounds.width;
+  }
+  bounds.height = (typeof savedBounds.height === 'number' && savedBounds.height >= SBL_MINIDRO_MIN_HEIGHT) ? savedBounds.height : SBL_MINIDRO_DEFAULT_HEIGHT;
+  if (typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number') {
+    bounds.x = savedBounds.x;
+    bounds.y = savedBounds.y;
+  }
+  return bounds;
+}
+// --- SBL Mini DRO Bounds (index-v28, v3.1.1, Dec 12 2026) END -----
+
+function showMiniDroWindow() {
+  if (!isElectron()) {
+    return;
+  }
+  if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+    miniDroWindow.show();
+    miniDroWindow.focus();
+    return;
+  }
+  var savedBounds = miniDroLoadBounds();
+  var startBounds = sblMiniDroMigrateBounds(savedBounds);
+  var miniDroOptions = {
+    width: startBounds.width,
+    height: startBounds.height,
+    minWidth: 220,
+    minHeight: SBL_MINIDRO_MIN_HEIGHT,
+    alwaysOnTop: true,
+    autoHideMenuBar: true,
+    resizable: true,
+    title: 'SBL Mini DRO',
+    icon: path.join(__dirname, 'app/img/sbl-logo.jpg'),
+    backgroundColor: '#1e1e1e',
+    webPreferences: {
+      nodeIntegration: true,
+      contextIsolation: false
+    }
+  };
+  if (typeof startBounds.x === 'number' && typeof startBounds.y === 'number') {
+    miniDroOptions.x = startBounds.x;
+    miniDroOptions.y = startBounds.y;
+  }
+  miniDroWindow = new BrowserWindow(miniDroOptions);
+  // v3.1.1 (Dennis, Dec 12 2026 16:42 EST): this window shows NO
+  // menu bar -- no File / Edit / View / Window / Help. setMenu(null)
+  // removes the menu outright (autoHideMenuBar in the options above
+  // is the second layer); the main window's menus are untouched.
+  miniDroWindow.setMenu(null);
+  miniDroWindow.setMenuBarVisibility(false);
+  miniDroWindow.loadURL('http://localhost:' + config.webPort + '/minidro.html');
+  miniDroWindow.on('moved', miniDroSaveBounds);
+  miniDroWindow.on('resized', miniDroSaveBounds);
+  miniDroWindow.on('closed', function() {
+    miniDroWindow = null;
+  });
+}
+
+function closeMiniDroWindow() {
+  if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+    miniDroSaveBounds();
+    miniDroWindow.close();
+  }
+  miniDroWindow = null;
+}
+
+function toggleMiniDroWindow() {
+  if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+    closeMiniDroWindow();
+  } else {
+    showMiniDroWindow();
+  }
+}
+// --- Projects + Carve Database wiring (index-v23, v3.0, Dec 11 2026) END ---
+// --- SBL Job Progress (index-v24, v3.1, Dec 12 2026) BEGIN ----------
+// One progress record for the whole app, computed from the numbers
+// the sender already tracks: the executed pointer (resumeExecuted-
+// Pointer: queuePointer minus the in-flight sent buffer) against the
+// loaded queue's total lines, and jobStartTime for the clock. The
+// frontend update loop refreshes status.job from these every 100 ms,
+// so every status consumer (the Mini DRO today, the tablet later)
+// reads the same percent and the same pace estimate. Percent is exact
+// (executed / total). Time left is a pace estimate: elapsed / fraction
+// done - elapsed; the display shows it with a "~". It is null until
+// at least one line has executed, and 0 once the queue is done.
+function sblJobProgressCompute(executed, total, jobStartTime, now) {
+  var progress = {
+    active: false,
+    executed: 0,
+    total: 0,
+    percent: 0,
+    elapsedMs: 0,
+    etaMs: null
+  };
+  if (typeof total !== 'number' || !(total > 0)) {
+    return progress;
+  }
+  if (typeof jobStartTime !== 'number' || !(jobStartTime > 0)) {
+    return progress;
+  }
+  var done = (typeof executed === 'number' && executed > 0) ? Math.floor(executed) : 0;
+  if (done > total) {
+    done = total;
+  }
+  progress.active = true;
+  progress.executed = done;
+  progress.total = total;
+  progress.percent = (done / total) * 100;
+  progress.elapsedMs = Math.max(0, now - jobStartTime);
+  if (done >= total) {
+    progress.etaMs = 0;
+  } else if (done > 0) {
+    progress.etaMs = Math.round((progress.elapsedMs / (done / total)) - progress.elapsedMs);
+    if (progress.etaMs < 0) {
+      progress.etaMs = 0;
+    }
+  }
+  return progress;
+}
+
+function sblRefreshJobProgress() {
+  try {
+    status.job = sblJobProgressCompute(resumeExecutedPointer(), gcodeQueue.length, jobStartTime, Date.now());
+  } catch (jobProgressErr) {}
+}
+// --- SBL Job Progress (index-v24, v3.1, Dec 12 2026) END ------------
+
+
+
+function resumeBankKey(fileName, fileSize) {
+  var sizePart = (typeof fileSize === 'number' && isFinite(fileSize) && fileSize > 0) ? String(Math.floor(fileSize)) : 'nosize';
+  return (fileName || 'job') + '|' + sizePart;
+}
+
+function resumeBankQueueFile(key) {
+  return path.join(resumeStateDir, 'job-resume-queue-' + md5(key).substring(0, 12) + '.txt');
+}
+
+function resumeLoadBanks() {
+  try {
+    if (fs.existsSync(resumeBanksFile)) {
+      var parsed = JSON.parse(fs.readFileSync(resumeBanksFile, 'utf8'));
+      if (parsed && parsed.banks && typeof parsed.banks === 'object') {
+        return parsed;
+      }
+    }
+  } catch (resumeBanksReadErr) {
+    debug_log('E-Stop Job Resume: banks store read failed: ' + resumeBanksReadErr.message);
+  }
+  return {
+    version: 1,
+    banks: {}
+  };
+}
+
+function resumeSaveBanks(store) {
+  resumeWriteFileAtomic(resumeBanksFile, JSON.stringify(store), true);
+  resumePublishBanks(store);
+  resumePublishRecovery();
+}
+
+// Mirror the shelved banks into the broadcast status so the frontend can
+// recognise a returning file and offer its resume point.
+function resumePublishBanks(store) {
+  store = store || resumeLoadBanks();
+  var list = [];
+  for (var key in store.banks) {
+    if (Object.prototype.hasOwnProperty.call(store.banks, key)) {
+      var b = store.banks[key];
+      list.push({
+        fileName: b.fileName,
+        fileKey: b.fileKey,
+        fileSize: (typeof b.fileSize === 'number') ? b.fileSize : null,
+        executed: b.executedPointer,
+        total: b.total,
+        bankedAt: b.updatedAt
+      });
+    }
+  }
+  list.sort(function(a, b2) {
+    return (b2.bankedAt || 0) - (a.bankedAt || 0);
+  });
+  status.comms.resumeBanks = list;
+}
+
+function resumeBankIsUnfinished(state) {
+  return !!(state && !state.finished && typeof state.executedPointer === 'number' && state.executedPointer > 0 && state.executedPointer < state.total);
+}
+
+// File the current on-disk active bank into the per-file store (unless it
+// already belongs to exceptKey, e.g. the job that is about to start).
+// Returns the shelved state, or null when there was nothing worth keeping.
+function resumeShelveActiveBank(exceptKey) {
+  try {
+    if (!fs.existsSync(resumeStateFile) || !fs.existsSync(resumeQueueFile)) {
+      return null;
+    }
+    var state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    if (!resumeBankIsUnfinished(state)) {
+      return null;
+    }
+    var key = state.fileKey || resumeBankKey(state.fileName, state.fileSize);
+    if (key === exceptKey) {
+      return null;
+    }
+    var store = resumeLoadBanks();
+    fs.copyFileSync(resumeQueueFile, resumeBankQueueFile(key));
+    resumeFsyncFile(resumeBankQueueFile(key));
+    store.banks[key] = {
+      // Display name without the " (resumed)" suffix(es) the active bank
+      // accumulates; identity is the key, which is left untouched.
+      fileName: String(state.fileName || 'job').replace(/(\s\(resumed\))+$/, ''),
+      fileKey: key,
+      fileSize: (typeof state.fileSize === 'number') ? state.fileSize : null,
+      total: state.total,
+      sentPointer: state.sentPointer,
+      executedPointer: state.executedPointer,
+      lineDomain: state.lineDomain || 'file',
+      originFileName: state.originFileName || null,
+      originLineOffset: (typeof state.originLineOffset === 'number') ? state.originLineOffset : null,
+      startedAt: state.startedAt,
+      updatedAt: state.updatedAt || new Date().getTime()
+    };
+    resumeSaveBanks(store);
+    debug_log('E-Stop Job Resume: bank for ' + state.fileName + ' shelved at line ' + state.executedPointer + ' of ' + state.total);
+    return state;
+  } catch (resumeShelveErr) {
+    debug_log('E-Stop Job Resume: shelve failed: ' + resumeShelveErr.message);
+    return null;
+  }
+}
+
+function resumeRemoveBank(key) {
+  if (!key) {
+    return;
+  }
+  try {
+    var store = resumeLoadBanks();
+    if (store.banks[key]) {
+      delete store.banks[key];
+      resumeSaveBanks(store);
+    }
+    resumeRemoveWithBackups(resumeBankQueueFile(key));
+  } catch (resumeRemoveErr) {
+    debug_log('E-Stop Job Resume: bank removal failed: ' + resumeRemoveErr.message);
+  }
+}
+
+function resumeExecutedPointer() {
+  var n = queuePointer - sentBuffer.length;
+  return n > 0 ? n : 0;
+}
+
+
+// Atomic file write for the resume bank (hardened Dec 7 2026, Dennis's
+// power-outage scenario): write the full contents to a temp file in the
+// same folder, then rename it over the real file. A power cut can leave
+// the old file or the new file, never a torn half of each -- the rename
+// is a single filesystem operation. Sync writes use their own temp name
+// ('.stmp') so they can never collide with an async state write that is
+// in flight on the '.tmp' path.
+function resumeWriteFileAtomic(file, data, syncWrite) {
+  var tmpFile = file + (syncWrite ? '.stmp' : '.tmp');
+  if (syncWrite) {
+    // Restart Redesign (index-v18): sync writes of resume records go
+    // through the durable path below (backup rotation + fsync +
+    // rename), so a crash can no longer zero a bank file.
+    resumeWriteFileDurable(file, data, /\.json$/.test(file));
+  } else {
+    fs.writeFile(tmpFile, data, function(writeErr) {
+      if (writeErr) {
+        return;
+      }
+      fs.rename(tmpFile, file, function() {});
+    });
+  }
+}
+
+// --- Restart Redesign (index-v18, Dec 9 2026) BEGIN -------------------
+// Dennis's design, confirmed live Dec 9 2026 after the resume-after-
+// reboot flow failed twice in one day: "The program should ask, and
+// the program should remember." Machinery in this block:
+//   * Durable records: every bank write goes temp-file -> fsync ->
+//     rename -> directory fsync, with 3 rotating backups (.rbak1
+//     newest ... .rbak3) per file, so a crash mid-write can no longer
+//     leave a zeroed or torn bank behind (Dec 9: a green-screen crash
+//     zeroed job-resume-state.json and the death line was lost).
+//   * Boot recovery: at startup each primary record is validated
+//     (exists, parses, not all zero bytes); an invalid primary is
+//     restored from the newest valid backup, the restore is logged,
+//     and the fact is published so the recovery prompt can mention it.
+//   * Recovery decision: resumeRecoveryCandidate() picks the job the
+//     startup prompt offers (active bank first, else the newest
+//     unfinished shelved bank whose queue file is still on disk).
+//   * Pickup math: resumeComputeStopPointer() is the single place the
+//     stop pointer is decided; the operator override (an explicit
+//     opt-in in the dialog) is the only way past the recorded stop.
+// This block is extracted and exercised by harness-v2.js — keep its
+// dependencies to fs, path, debug_log, status and the resume path
+// globals declared above it.
+var resumeRecoveredNote = null;
+
+function resumeBackupPaths(file) {
+  return [file + '.rbak1', file + '.rbak2', file + '.rbak3'];
+}
+
+function resumeFileLooksValid(file, isJson) {
+  try {
+    if (!fs.existsSync(file)) {
+      return false;
+    }
+    var size = fs.statSync(file).size;
+    if (size === 0) {
+      return false;
+    }
+    var fd = fs.openSync(file, 'r');
+    var probeLen = Math.min(size, 8192);
+    var probe = Buffer.alloc(probeLen);
+    try {
+      fs.readSync(fd, probe, 0, probeLen, 0);
+    } finally {
+      // SBL v3.0 defect fix (Dec 11 2026): the close used to sit after
+      // the read with no finally — when readSync threw (the EMFILE
+      // "too many open files" storm hit in walk-through Step 3), the
+      // descriptor leaked on every call and the leak fed the storm.
+      fs.closeSync(fd);
+    }
+    var anyNonZero = false;
+    for (var i = 0; i < probeLen; i++) {
+      if (probe[i] !== 0) {
+        anyNonZero = true;
+        break;
+      }
+    }
+    if (!anyNonZero) {
+      return false;
+    }
+    if (isJson) {
+      JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+    return true;
+  } catch (resumeValidErr) {
+    return false;
+  }
+}
+
+function resumeFsyncFile(file) {
+  try {
+    var fd = fs.openSync(file, 'r');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (resumeFsyncErr) {}
+}
+
+function resumeFsyncDirOf(file) {
+  try {
+    var fd = fs.openSync(path.dirname(file), 'r');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (resumeDirSyncErr) {}
+}
+
+// Shift the backup chain for a file and snapshot the CURRENT primary
+// into .rbak1. Runs before the primary is replaced, so the chain always
+// holds the last three known contents. Only a valid primary is
+// snapshotted — a corrupt primary must never push corruption into the
+// chain over a good backup.
+function resumeRotateBackups(file, isJson) {
+  try {
+    var chain = resumeBackupPaths(file);
+    if (fs.existsSync(chain[2])) {
+      fs.unlinkSync(chain[2]);
+    }
+    if (fs.existsSync(chain[1])) {
+      fs.renameSync(chain[1], chain[2]);
+    }
+    if (fs.existsSync(chain[0])) {
+      fs.renameSync(chain[0], chain[1]);
+    }
+    if (resumeFileLooksValid(file, isJson)) {
+      fs.copyFileSync(file, chain[0]);
+      resumeFsyncFile(chain[0]);
+    }
+  } catch (resumeRotateErr) {
+    debug_log('[Resume] backup rotation failed for ' + file + ': ' + resumeRotateErr.message);
+  }
+}
+
+// The durable write path for every resume record (index-v18): snapshot
+// the old primary into the backup chain, write the new contents to a
+// temp file, fsync the temp file, rename it over the primary, fsync
+// the directory. A power cut or OS crash can now leave the old primary,
+// the new primary, or a stray temp file — never a zeroed primary with
+// no way back.
+function resumeWriteFileDurable(file, data, isJson) {
+  resumeRotateBackups(file, isJson);
+  var tmpFile = file + '.stmp';
+  var fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpFile, file);
+  resumeFsyncDirOf(file);
+}
+
+// Delete a record AND its backups. Used when a job is finished or the
+// operator discards it: a missing primary with backups still present
+// means "crashed mid-rename" to the boot recovery, so a deliberate
+// delete must take the whole chain or the job would resurrect.
+function resumeRemoveWithBackups(file) {
+  try {
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+    }
+  } catch (resumeRemoveErr) {}
+  var chain = resumeBackupPaths(file);
+  for (var i = 0; i < chain.length; i++) {
+    try {
+      if (fs.existsSync(chain[i])) {
+        fs.unlinkSync(chain[i]);
+      }
+    } catch (resumeRemoveBakErr) {}
+  }
+}
+
+// Validate one primary record; if it is missing-but-backed-up or
+// invalid (torn / zeroed / unparseable), restore the newest valid
+// backup over it. Returns the file's base name when a restore happened.
+function resumeRecoverOne(file, isJson) {
+  if (fs.existsSync(file) && resumeFileLooksValid(file, isJson)) {
+    return null;
+  }
+  var chain = resumeBackupPaths(file);
+  for (var i = 0; i < chain.length; i++) {
+    if (resumeFileLooksValid(chain[i], isJson)) {
+      fs.copyFileSync(chain[i], file);
+      resumeFsyncFile(file);
+      debug_log('[Resume] Recovered ' + path.basename(file) + ' from backup');
+      return path.basename(file);
+    }
+  }
+  return null;
+}
+
+function resumeBootRecoverFiles() {
+  var recovered = [];
+  var one = resumeRecoverOne(resumeStateFile, true);
+  if (one) {
+    recovered.push(one);
+  }
+  one = resumeRecoverOne(resumeBanksFile, true);
+  if (one) {
+    recovered.push(one);
+  }
+  one = resumeRecoverOne(resumeQueueFile, false);
+  if (one) {
+    recovered.push(one);
+  }
+  if (recovered.length > 0) {
+    resumeRecoveredNote = 'Job record recovered from backup after a crash: ' + recovered.join(', ');
+    debug_log('[Resume] Boot recovery restored: ' + recovered.join(', '));
+  }
+  return recovered;
+}
+
+// The full list (Dennis, Dec 9 2026 ~16:15 EST: "a drop down file
+// search whatever to select the job that you wish to resume"): every
+// resumable job — the active bank first, then shelved banks newest
+// first — so the operator picks from the dropdown instead of the
+// program guessing a single job.
+function resumeRecoveryCandidates(state, store, queueExists) {
+  function makeCandidate(source, fileName, fileKey, fileSize, executed, total, updatedAt, lineDomain, originFileName) {
+    return {
+      source: source,
+      fileName: fileName,
+      fileKey: fileKey,
+      fileSize: (typeof fileSize === 'number') ? fileSize : null,
+      executed: executed,
+      total: total,
+      pct: (typeof total === 'number' && total > 0) ? Math.floor(100 * executed / total) : 0,
+      updatedAt: (typeof updatedAt === 'number') ? updatedAt : 0,
+      lineDomain: lineDomain || 'file',
+      originFileName: originFileName || null
+    };
+  }
+  function valid(executed, total) {
+    return typeof executed === 'number' && executed > 0 && typeof total === 'number' && executed < total;
+  }
+  var list = [];
+  if (state && !state.finished && valid(state.executedPointer, state.total) && queueExists('active', null)) {
+    list.push(makeCandidate('active', String(state.fileName || 'job'), state.fileKey || null, state.fileSize, state.executedPointer, state.total, state.updatedAt, state.lineDomain || 'file', state.originFileName || null));
+  }
+  if (store && store.banks && typeof store.banks === 'object') {
+    var shelved = [];
+    for (var key in store.banks) {
+      if (Object.prototype.hasOwnProperty.call(store.banks, key)) {
+        var entry = store.banks[key];
+        if (entry && valid(entry.executedPointer, entry.total) && queueExists('shelved', key)) {
+          shelved.push(makeCandidate('shelved', String(entry.fileName || 'job'), entry.fileKey || key, entry.fileSize, entry.executedPointer, entry.total, entry.updatedAt, entry.lineDomain || 'file', entry.originFileName || null));
+        }
+      }
+    }
+    shelved.sort(function(a, b) {
+      return b.updatedAt - a.updatedAt;
+    });
+    list = list.concat(shelved);
+  }
+  return list;
+}
+
+// The startup prompt's decision (pure): given the active bank state and
+// the per-file store, which unfinished job should the program offer?
+// The active bank wins; otherwise the newest unfinished shelved bank
+// whose queue file still exists. queueExists(kind, key) answers the
+// on-disk checks so this stays testable.
+function resumeRecoveryCandidate(state, store, queueExists) {
+  var list = resumeRecoveryCandidates(state, store, queueExists);
+  return list.length ? list[0] : null;
+}
+
+// The single place the resume stop pointer is decided. Default: the
+// recorded stop line; a typed line below it wins; a typed line ABOVE
+// it is clamped back to the recorded stop — unless the operator
+// explicitly overrode in the dialog, in which case the typed line is
+// honored (still bounded by the lines actually on disk).
+function resumeComputeStopPointer(executedPointer, queueLength, requestedLine, override) {
+  if (typeof requestedLine !== 'number' || !isFinite(requestedLine)) {
+    return executedPointer;
+  }
+  var requested = Math.floor(requestedLine);
+  if (override) {
+    return Math.max(0, Math.min(requested, queueLength));
+  }
+  return Math.max(0, Math.min(requested, executedPointer, queueLength));
+}
+
+// Publish the startup-prompt data (and any boot-recovery note) into
+// the broadcast status for the frontend.
+function resumePublishRecovery() {
+  var state = null;
+  var store = null;
+  try {
+    if (fs.existsSync(resumeStateFile)) {
+      state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    }
+  } catch (resumePubStateErr) {}
+  try {
+    if (fs.existsSync(resumeBanksFile)) {
+      store = JSON.parse(fs.readFileSync(resumeBanksFile, 'utf8'));
+    }
+  } catch (resumePubBanksErr) {}
+  var candidates = resumeRecoveryCandidates(state, store, function(kind, key) {
+    return fs.existsSync(kind === 'active' ? resumeQueueFile : resumeBankQueueFile(key));
+  });
+  status.comms.resumeRecovery = candidates.length ? candidates[0] : null;
+  status.comms.resumeRecoveryList = candidates;
+  status.comms.resumeRecovered = resumeRecoveredNote;
+  // v2.0.2: expose the recorded stop point's tool position so the
+  // Resume dialog can show it without asking.
+  resumePublishStopPoint(candidates.length ? candidates[0] : null);
+  return status.comms.resumeRecovery;
+}
+
+// Total time a job has spent carving, across ALL its segments
+// (Dennis, Dec 9 2026 ~16:18 EST): a job interrupted and resumed —
+// even across PC crashes — reports one true total. elapsedBaseMs
+// carries the finished segments; the live segment adds on top.
+function resumeElapsedTotalMs(meta, now) {
+  if (!meta) {
+    return 0;
+  }
+  var base = (typeof meta.elapsedBaseMs === 'number') ? meta.elapsedBaseMs : 0;
+  var live = (typeof meta.startedAt === 'number' && typeof now === 'number' && now > meta.startedAt) ? (now - meta.startedAt) : 0;
+  return base + live;
+}
+
+// Job log (Dennis, Dec 9 2026 ~16:17 EST: "Ideally all jobs should be
+// logged"): every job leaves a permanent record — started, stopped
+// (banked), resumed, finished — in job-log.json next to the banks.
+// Append-style, newest last, capped at 300 entries; written with the
+// same fsync'd atomic writer as the banks. Fail-silent by design: a
+// log problem must never break a job.
+function resumeJobLog(event, meta) {
+  try {
+    var file = (typeof resumeJobLogFile !== 'undefined') ? resumeJobLogFile : null;
+    if (!file || !meta) {
+      return;
+    }
+    var entries = [];
+    if (fs.existsSync(file)) {
+      var parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed)) {
+        entries = parsed;
+      }
+    }
+    var executed = (typeof meta.executed === 'number') ? meta.executed : ((typeof meta.maxExecuted === 'number') ? meta.maxExecuted : null);
+    var total = (typeof meta.total === 'number') ? meta.total : null;
+    entries.push({
+      ts: new Date().toISOString(),
+      event: event,
+      fileName: meta.fileName || null,
+      fileKey: meta.fileKey || null,
+      fileSize: (typeof meta.fileSize === 'number') ? meta.fileSize : null,
+      total: total,
+      executed: executed,
+      pct: (total && executed !== null) ? Math.floor(100 * executed / total) : null,
+      elapsedMs: (typeof meta.elapsedMs === 'number') ? meta.elapsedMs : null,
+      saved: false
+    });
+    if (entries.length > 300) {
+      entries = entries.slice(entries.length - 300);
+    }
+    resumeWriteFileAtomic(file, JSON.stringify(entries, null, 1), true);
+  } catch (jobLogErr) {}
+}
+// --- Restart Redesign (index-v18, Dec 9 2026) END ---------------------
+// --- Duplicate-Job Guard (index-v19, Dec 9 2026) BEGIN -----------------
+// Fail-safe against a job ever being loaded into the run queue twice.
+//
+// Incident (Dec 9 2026, ~17:39 EST): "3D Finish 1.gcode" (2,558,684 file
+// lines, 65,174,481 bytes) was submitted twice, 8.6 seconds apart -
+// job-log.json shows two 'started' captures, the second with total
+// 5,117,382 = exactly 2x the first (2,558,691 queue lines per pass).
+//
+// Root cause: runJob() APPENDS every submitted line to the global
+// gcodeQueue via addQToEnd() and never clears or checks the queue first,
+// and it accepted a new job submission while a job was already running
+// (connectionStatus 3). The queue is only emptied when a job completes,
+// is stopped, or the port closes - so the second submission (a re-click
+// while the first 2.5M-line parse made the start look unresponsive)
+// silently concatenated the file onto itself, and resumeCaptureStart()
+// recorded the doubled queue length as the job total.
+//
+// The guard, in three parts:
+//  1. jobRunGuardDecision(): while a job is active (running, or its
+//     queue still loaded), ANY new job submission is refused -
+//     'block-duplicate' if the content is byte-identical to the active
+//     job, 'block-busy' if it is a different file. The refusal happens
+//     before any state is mutated, so the active job is never touched.
+//     Once the active job finishes or is stopped (queue dumped), the
+//     SAME file can be run again as a fresh job - that is normal and is
+//     NOT blocked; the guard only targets duplication within one queue.
+//  2. jobContentSelfDuplicate(): a single submission whose content is
+//     the same G-code twice back-to-back (a doubled file on disk) is
+//     trimmed to ONE copy and the trim is announced in the log - never
+//     run twice, never a dead-end block. A size threshold (below) keeps
+//     small files out of this check entirely, so a small job that
+//     legitimately repeats a pattern can never be misread as a double.
+//  3. Fingerprints are SHA-256 over the exact submitted text. The active
+//     job's fingerprint is recorded when a job starts - including a
+//     resumed job - and cleared when it completes; activeness is ALSO
+//     derived from the live queue at decision time, so a stop or a
+//     disconnect can never leave the guard stuck on.
+var jobGuardRecord = null;
+var JOB_GUARD_MIN_HALF = 10000; // chars; self-duplicate halves below this are never trimmed
+
+function jobContentHash(data) {
+  return crypto.createHash('sha256').update(data, 'utf8').digest('hex');
+}
+
+function jobContentFingerprint(data) {
+  return { hash: jobContentHash(data), bytes: Buffer.byteLength(data, 'utf8') };
+}
+
+function jobContentSelfDuplicate(data) {
+  var none = { doubled: false, data: data };
+  if (typeof data !== 'string' || data.length < JOB_GUARD_MIN_HALF * 2) {
+    return none;
+  }
+  var splits = [];
+  if (data.length % 2 === 0) {
+    splits.push(data.length / 2);
+  }
+  if ((data.length - 1) % 2 === 0) {
+    splits.push((data.length - 1) / 2); // halves joined by one separator char, e.g. '\n'
+  }
+  for (var s = 0; s < splits.length; s++) {
+    var half = splits[s];
+    if (half < JOB_GUARD_MIN_HALF) {
+      continue;
+    }
+    var first = data.substring(0, half);
+    var second = data.substring(data.length - half);
+    if (jobContentHash(first) === jobContentHash(second)) {
+      return { doubled: true, data: first };
+    }
+  }
+  return none;
+}
+
+function jobRunGuardDecision(input) {
+  if (!input || !input.jobActive) {
+    return 'allow';
+  }
+  if (input.activeHash && input.incomingHash && input.activeHash === input.incomingHash) {
+    return 'block-duplicate';
+  }
+  return 'block-busy';
+}
+
+function jobGuardNoteStart(fingerprint, fileName) {
+  jobGuardRecord = {
+    hash: fingerprint.hash,
+    bytes: fingerprint.bytes,
+    fileName: fileName || 'job'
+  };
+}
+
+function jobGuardNoteEnd() {
+  jobGuardRecord = null;
+}
+
+function jobGuardCurrent() {
+  return jobGuardRecord;
+}
+// --- Duplicate-Job Guard (index-v19, Dec 9 2026) END -------------------
+
+
+// --- Resume state write coalescing (index-v12, Dec 8 2026) -------------
+// Z-stutter fix. The 500 ms progress tick used to fire a temp-file write
+// + rename on EVERY tick, even when the executed pointer had not moved,
+// and overlapping async writes raced on the same temp path. On the shop
+// PC (Core 2 Duo, spinning disk, Defender scanning every created file)
+// that was a twice-a-second disk pulse inside the same process that
+// feeds Grbl; with Z-heavy toolpaths (tiny segments, only fractions of
+// a second of planner buffer) any hiccup starves the planner and the
+// axis stutters. Now: a progress write is issued only when the banked
+// executed pointer actually changed, async writes are coalesced (at
+// most one in flight; ticks landing during a write just refresh the
+// pending snapshot), and a generation counter makes sync writes (job
+// start / final bank) and bank clears authoritative -- a stale async
+// write can never rename over them or resurrect a cleared bank.
+var resumeLastBankedPointer = -1;
+var resumeStateWriteInFlight = false;
+var resumeStateWritePending = null;
+var resumeStateGeneration = 0;
+
+function resumeFlushPendingState() {
+  if (resumeStateWriteInFlight || resumeStateWritePending === null) {
+    return;
+  }
+  var data = resumeStateWritePending;
+  var generation = resumeStateGeneration;
+  resumeStateWritePending = null;
+  resumeStateWriteInFlight = true;
+  resumeStateWriteStartedAt = new Date().getTime();
+  var tmpFile = resumeStateFile + '.tmp';
+  // Restart Redesign (index-v18): snapshot the current primary into the
+  // backup chain before this write replaces it.
+  resumeRotateBackups(resumeStateFile, true);
+  fs.writeFile(tmpFile, data, function(writeErr) {
+    if (writeErr) {
+      resumeStateWriteInFlight = false;
+      resumeStateWriteStartedAt = 0;
+      resumeFlushPendingState();
+      return;
+    }
+    if (generation !== resumeStateGeneration) {
+      // A sync write or a bank clear superseded this snapshot while it
+      // was being written: discard it, never rename it over the bank.
+      fs.unlink(tmpFile, function() {
+        resumeStateWriteInFlight = false;
+        resumeStateWriteStartedAt = 0;
+        resumeFlushPendingState();
+      });
+      return;
+    }
+    // Restart Redesign (index-v18): fsync the temp file BEFORE the
+    // rename, so a crash can never promote a renamed-but-unflushed
+    // (zeroed) state file — the exact failure that ate the bank on
+    // Dec 9 2026.
+    fs.open(tmpFile, 'r', function(openErr, fd) {
+      if (openErr) {
+        resumeStateWriteInFlight = false;
+        resumeStateWriteStartedAt = 0;
+        resumeFlushPendingState();
+        return;
+      }
+      fs.fsync(fd, function() {
+        fs.close(fd, function() {
+          fs.rename(tmpFile, resumeStateFile, function() {
+            resumeFsyncDirOf(resumeStateFile);
+            resumeStateWriteInFlight = false;
+            resumeStateWriteStartedAt = 0;
+            resumeFlushPendingState();
+          });
+        });
+      });
+    });
+  });
+}
+
+function resumeWriteStateAsync(data) {
+  resumeStateWritePending = data;
+  resumeFlushPendingState();
+}
+
+function resumeWriteState(syncWrite) {
+  if (!resumeJobMeta) {
+    return;
+  }
+  // The banked executed count is MONOTONIC (bug found live by Dennis
+  // Schall, Dec 7 2026): when an e-stop drops the serial port, CONTROL
+  // zeroes queuePointer and sentBuffer, so a state write landing after
+  // the drop would bank 0 over the true stop line and the resume would
+  // restart the job from the top. Never write a lower executed count
+  // than the highest one already banked for this job.
+  var pointer = resumeExecutedPointer();
+  if (typeof resumeJobMeta.maxExecuted !== 'number') {
+    resumeJobMeta.maxExecuted = 0;
+  }
+  if (pointer < resumeJobMeta.maxExecuted) {
+    pointer = resumeJobMeta.maxExecuted;
+  } else {
+    resumeJobMeta.maxExecuted = pointer;
+  }
+  var state = {
+    fileName: resumeJobMeta.fileName,
+    fileKey: resumeJobMeta.fileKey || resumeBankKey(resumeJobMeta.fileName, resumeJobMeta.fileSize),
+    fileSize: (typeof resumeJobMeta.fileSize === 'number') ? resumeJobMeta.fileSize : null,
+    total: resumeJobMeta.total,
+    sentPointer: queuePointer,
+    executedPointer: pointer,
+    startedAt: resumeJobMeta.startedAt,
+    elapsedMs: resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()),
+    updatedAt: new Date().getTime(),
+    lineDomain: resumeJobMeta.lineDomain || 'file',
+    originFileName: resumeJobMeta.originFileName || null,
+    originLineOffset: (typeof resumeJobMeta.originLineOffset === 'number') ? resumeJobMeta.originLineOffset : null,
+    finished: false
+  };
+  status.comms.resumeAvailable = true;
+  status.comms.resumeFileName = state.fileName;
+  status.comms.resumeFileKey = state.fileKey;
+  status.comms.resumeFileSize = state.fileSize;
+  status.comms.resumeExecuted = state.executedPointer;
+  status.comms.resumeTotal = state.total;
+  status.comms.resumeLineDomain = state.lineDomain;
+  status.comms.resumeOriginFileName = state.originFileName;
+  status.comms.resumeOriginLineOffset = state.originLineOffset;
+  try {
+    if (syncWrite) {
+      // Authoritative write (job start, or the final bank before the
+      // queue is dumped): it supersedes any async snapshot in flight.
+      resumeStateGeneration++;
+      resumeStateWritePending = null;
+      resumeWriteFileAtomic(resumeStateFile, JSON.stringify(state), true);
+      resumeLastBankedPointer = pointer;
+    } else if (pointer !== resumeLastBankedPointer) {
+      // Progress tick: bank only when the executed pointer moved --
+      // an unchanged pointer would rewrite the identical state file
+      // for nothing (see the v12 note above resumeFlushPendingState).
+      resumeLastBankedPointer = pointer;
+      resumeWriteStateAsync(JSON.stringify(state));
+    }
+  } catch (resumeWriteErr) {
+    debug_log('E-Stop Job Resume: state write failed: ' + resumeWriteErr.message);
+  }
+}
+
+function resumeCaptureStart(object) {
+  if (!resumeEngine) {
+    return;
+  }
+  // v2.0.2: preserve the previous job's records before this start
+  // overwrites them (once per launch), and start the checkpoint clock.
+  resumeArchiveStateOnce();
+  resumeNoteSyncCheckpoint(new Date().getTime());
+  var newFileName = object.fileName || 'job';
+  var newFileSize = (typeof object.fileSize === 'number' && isFinite(object.fileSize) && object.fileSize > 0) ? Math.floor(object.fileSize) : null;
+  var newKey = resumeBankKey(newFileName, newFileSize);
+  // Per-file banks (index-v16): starting a job replaces the active bank.
+  // If the bank being replaced is an unfinished job for a DIFFERENT file,
+  // shelve it into the per-file store first instead of losing it.
+  var shelved = resumeShelveActiveBank(newKey);
+  if (shelved) {
+    resumeEmitInfo('Bank for ' + shelved.fileName + ' shelved at line ' + shelved.executedPointer + ' of ' + shelved.total + ' — load that file again any time to resume it.');
+  }
+  // A fresh run of a file supersedes any older shelved bank for that same
+  // file: the new capture below becomes its only resume point.
+  if (resumeLoadBanks().banks[newKey]) {
+    resumeRemoveBank(newKey);
+  }
+  resumeJobMeta = {
+    fileName: newFileName,
+    fileKey: newKey,
+    fileSize: newFileSize,
+    total: gcodeQueue.length,
+    startedAt: new Date().getTime(),
+    elapsedBaseMs: 0,
+    maxExecuted: 0,
+    lineDomain: 'file',
+    originFileName: null,
+    originLineOffset: null
+  };
+  resumeAlarmStopPending = false;
+  try {
+    resumeWriteFileAtomic(resumeQueueFile, gcodeQueue.join('\n'), true);
+  } catch (resumeQueueErr) {
+    debug_log('E-Stop Job Resume: queue snapshot failed: ' + resumeQueueErr.message);
+  }
+  resumeWriteState(true);
+  resumeJobLog('started', resumeJobMeta);
+  debug_log('E-Stop Job Resume: capturing ' + resumeJobMeta.fileName + ' (' + resumeJobMeta.total + ' lines)');
+}
+
+function resumeCaptureProgress() {
+  // v2.0.2 watchdog first: a stalled async writer latch (see the
+  // Stopping Point + Writer Watchdog block) must be reset even if the
+  // status check below bails out.
+  resumeWriterWatchdog(new Date().getTime());
+  // Only bank progress while a job is actually running (connectionStatus
+  // 3). After an e-stop drops the port the status leaves 3 and CONTROL
+  // zeroes its queue counters; a progress write then would bank garbage.
+  // The monotonic guard in resumeWriteState is the second line of defence.
+  if (!status || !status.comms || status.comms.connectionStatus !== 3) {
+    return;
+  }
+  // v2.0.2 hard checkpoint: at least once a minute, bank through the
+  // durable SYNC path so progress survives even if the async write
+  // chain is dead.
+  var nowMs = new Date().getTime();
+  if (resumeSyncCheckpointDue(nowMs)) {
+    resumeNoteSyncCheckpoint(nowMs);
+    resumeWriteState(true);
+    return;
+  }
+  resumeWriteState(false);
+}
+
+function resumeCaptureFinal() {
+  // Called before the queue is dumped (stop / clear alarm): bank the exact
+  // executed count synchronously so the e-stop record is never lost.
+  resumeWriteState(true);
+  if (resumeJobMeta) {
+    resumeJobLog('stopped', {
+      fileName: resumeJobMeta.fileName,
+      fileKey: resumeJobMeta.fileKey,
+      fileSize: resumeJobMeta.fileSize,
+      total: resumeJobMeta.total,
+      executed: resumeLastBankedPointer,
+      elapsedMs: resumeElapsedTotalMs(resumeJobMeta, new Date().getTime())
+    });
+  }
+  // SBL v3.0: a stopped project step is recorded as stopped (the
+  // finish path in send1Q records its own outcome; this covers the
+  // stop button and Clear Alarm, which both bank through here).
+  projectsNoteStepOutcome('stopped', resumeJobMeta ? resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()) : null);
+}
+
+// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) BEGIN -
+// v2.0.2 — three repairs from the Dec 9/10 finish-pass loss, where a
+// 2.5M-line 3D Finish run carved for hours but the banked record froze
+// at executed line 4,439 (~11.5 minutes in):
+//  (1) STOPPING POINT: the Resume dialog can ask "where was the tool
+//      at line N?" (resumePointAtLine), and the reverse — "which line
+//      matches where the tool is sitting now?" (resumeFindLines) — so
+//      a pickup can be matched to the visible cut boundary on the
+//      piece when the recorded stop point is wrong or missing.
+//  (2) WRITER WATCHDOG: the async state writer (index-v12 coalescing)
+//      latches resumeStateWriteInFlight while a write chain runs; if a
+//      callback in the writeFile -> fsync -> rename chain is ever
+//      lost, the latch sticks and every later progress write is
+//      silently swallowed while the carve runs on. The watchdog
+//      force-resets a latch older than 10 s, and resumeCaptureProgress
+//      banks a durable sync checkpoint at least every 60 s regardless.
+//  (3) ARCHIVE-ONCE: once per launch, before the first state/queue
+//      overwrite, the state/banks/log records are copied into
+//      archive/state-<YYYYMMDD-HHmmss>/ under the state dir, so a
+//      resume can never again destroy the only copy of a previous
+//      record (the Dec 11 resume overwrote the .rbak chain within
+//      seconds of starting).
+var resumeStateWriteStartedAt = 0;
+var resumeLastSyncCheckpointMs = 0;
+var resumeArchiveDoneThisLaunch = false;
+var resumePointCacheKey = null;
+var resumePointCacheLines = null;
+
+function resumeParseWords(line) {
+  // Mirrors resume-engine's parseWords (not exported there): letter ->
+  // value for every word token on the line.
+  var words = {};
+  var re = /([A-Za-z])(-?\d+\.?\d*)/g;
+  var m;
+  var text = String(line || '');
+  while ((m = re.exec(text)) !== null) {
+    words[m[1].toUpperCase()] = parseFloat(m[2]);
+  }
+  return words;
+}
+
+function resumeWriterStalled(nowMs) {
+  return !!(resumeStateWriteInFlight && resumeStateWriteStartedAt > 0 && (nowMs - resumeStateWriteStartedAt) > 10000);
+}
+
+function resumeWriterWatchdog(nowMs) {
+  if (!resumeWriterStalled(nowMs)) {
+    return false;
+  }
+  debug_log('[Resume] state writer stalled: a write has been in flight for ' + (nowMs - resumeStateWriteStartedAt) + ' ms — resetting the latch and flushing the pending state.');
+  resumeStateWriteInFlight = false;
+  resumeStateWriteStartedAt = 0;
+  resumeFlushPendingState();
+  return true;
+}
+
+function resumeSyncCheckpointDue(nowMs) {
+  return (nowMs - resumeLastSyncCheckpointMs) >= 60000;
+}
+
+function resumeNoteSyncCheckpoint(nowMs) {
+  resumeLastSyncCheckpointMs = nowMs;
+}
+
+function resumeArchiveStateOnce() {
+  if (resumeArchiveDoneThisLaunch) {
+    return null;
+  }
+  resumeArchiveDoneThisLaunch = true;
+  try {
+    var now = new Date();
+    function pad(n) {
+      return (n < 10 ? '0' : '') + n;
+    }
+    var stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    var dir = path.join(resumeStateDir, 'archive', 'state-' + stamp);
+    var sources = [resumeStateFile, resumeBanksFile, resumeJobLogFile];
+    var copied = [];
+    for (var i = 0; i < sources.length; i++) {
+      if (sources[i] && fs.existsSync(sources[i])) {
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.copyFileSync(sources[i], path.join(dir, path.basename(sources[i])));
+        copied.push(path.basename(sources[i]));
+      }
+    }
+    if (copied.length) {
+      debug_log('[Resume] archived job records to ' + dir + ' (' + copied.join(', ') + ')');
+      return dir;
+    }
+    return null;
+  } catch (archiveErr) {
+    debug_log('[Resume] archive-once failed: ' + archiveErr.message);
+    return null;
+  }
+}
+
+// --- Resume Queue Loader (index-v23, v3.0, Dec 11 2026) BEGIN -------
+// Defect fix (Dec 11 2026): walk-through Step 3 died with EMFILE "too
+// many open files" — resumeFileLooksValid leaked a descriptor
+// whenever its read threw (fixed in that function), and this loader
+// surfaced the raw OS error text to the operator. Now: one read
+// serves both the stopping-point readout and the reverse lookup
+// (mtime/size cache), a failed read retries once, a still-failing
+// read falls back to the cached copy when there is one, and anything
+// that does reach the operator is phrased for a human
+// (resumeFriendlyReadError — the socket handlers map errors through
+// it, never err.message).
+function resumeFriendlyReadError(err) {
+  var msg = (err && err.message) ? String(err.message) : '';
+  if (/EMFILE|ENFILE|too many open files/i.test(msg)) {
+    return 'too many files are open on this PC right now — close a few programs and try again';
+  }
+  if (/ENOENT|no such file/i.test(msg)) {
+    return 'no saved job file was found for this bank';
+  }
+  return 'the saved job could not be read just now — try again';
+}
+
+function resumeLoadQueueLinesCached() {
+  var st = fs.statSync(resumeQueueFile);
+  var key = st.mtimeMs + ':' + st.size;
+  if (resumePointCacheLines && resumePointCacheKey === key) {
+    return resumePointCacheLines;
+  }
+  var lastErr = null;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    try {
+      var lines = fs.readFileSync(resumeQueueFile, 'utf8').split('\n');
+      resumePointCacheKey = key;
+      resumePointCacheLines = lines;
+      return lines;
+    } catch (queueReadErr) {
+      lastErr = queueReadErr;
+    }
+  }
+  if (resumePointCacheLines) {
+    debug_log('[Resume] queue read failed (' + (lastErr ? lastErr.message : 'unknown') + ') — using the cached copy');
+    return resumePointCacheLines;
+  }
+  throw new Error(resumeFriendlyReadError(lastErr));
+}
+// --- Resume Queue Loader (index-v23, v3.0, Dec 11 2026) END ---------
+
+function resumePointAtLine(lines, line) {
+  if (!resumeEngine) {
+    throw new Error('resume engine unavailable');
+  }
+  var total = lines.length;
+  var n = (typeof line === 'number' && isFinite(line)) ? Math.floor(line) : 0;
+  n = Math.max(0, Math.min(n, total));
+  var st = resumeEngine.scanExecuted(lines, n);
+  return {
+    line: n,
+    total: total,
+    x: st.pos.x,
+    y: st.pos.y,
+    z: st.pos.z,
+    safeZ: st.maxZ,
+    units: st.units
+  };
+}
+
+function resumeFindLines(lines, targetMm) {
+  // Reverse lookup. targetMm is the live WORK position in mm (the
+  // server always stores DRO positions in mm). File positions are
+  // tracked in the file's own units; the target is converted using
+  // the units in effect at each line. A motion line matches when the
+  // tool position AFTER it lands within tolerance in X and Y
+  // (0.5 mm in a mm file, 0.02 in in an inch file).
+  var total = lines.length;
+  var globalMaxZ = null;
+  if (resumeEngine) {
+    globalMaxZ = resumeEngine.scanExecuted(lines, total).maxZ;
+  }
+  var pos = { x: 0, y: 0, z: 0 };
+  var absolute = true;
+  var units = 21;
+  var matches = [];
+  // A candidate's "segment end" flag can only be decided once the
+  // NEXT motion line is known (it changes Y by more than ~a stepover,
+  // or it retracts Z to the file's safe height), so candidates are
+  // held in `pending` and resolved one motion line later.
+  var pending = null;
+  function flushPending(nextDeltaY, nextZ, hasNext) {
+    if (!pending) {
+      return;
+    }
+    var segEnd = false;
+    if (!hasNext) {
+      segEnd = true; // no further motion: end of program
+    } else if (nextDeltaY !== null && Math.abs(nextDeltaY) > pending.tol * 2) {
+      segEnd = true;
+    } else if (globalMaxZ !== null && nextZ !== null && Math.abs(nextZ - globalMaxZ) < 0.001) {
+      segEnd = true;
+    }
+    pending.segmentEnd = segEnd;
+    matches.push(pending);
+    pending = null;
+  }
+  for (var i = 0; i < total; i++) {
+    var w = resumeParseWords(lines[i]);
+    if (w.G === 20 || w.G === 21) {
+      units = w.G;
+    }
+    if (w.G === 90) {
+      absolute = true;
+    }
+    if (w.G === 91) {
+      absolute = false;
+    }
+    var g = w.G;
+    var isMotion = (g === 0 || g === 1 || g === 2 || g === 3);
+    if (!isMotion) {
+      continue;
+    }
+    var prevY = pos.y;
+    var axes = ['X', 'Y', 'Z'];
+    for (var a = 0; a < 3; a++) {
+      var letter = axes[a];
+      if (typeof w[letter] === 'number') {
+        var key = letter.toLowerCase();
+        pos[key] = absolute ? w[letter] : pos[key] + w[letter];
+      }
+    }
+    flushPending(pos.y - prevY, pos.z, true);
+    var tol = (units === 20) ? 0.02 : 0.5;
+    var scale = (units === 20) ? (1 / 25.4) : 1;
+    var dx = pos.x - targetMm.x * scale;
+    var dy = pos.y - targetMm.y * scale;
+    if (Math.abs(dx) <= tol && Math.abs(dy) <= tol) {
+      var zClose = false;
+      if (typeof targetMm.z === 'number') {
+        zClose = Math.abs(pos.z - targetMm.z * scale) <= tol;
+      }
+      pending = {
+        line: i + 1,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        dist: Math.sqrt(dx * dx + dy * dy),
+        zClose: zClose,
+        tol: tol,
+        segmentEnd: false
+      };
+    }
+  }
+  flushPending(null, null, false);
+  matches.sort(function(a, b) {
+    if (a.segmentEnd !== b.segmentEnd) {
+      return a.segmentEnd ? -1 : 1;
+    }
+    if (a.zClose !== b.zClose) {
+      return a.zClose ? -1 : 1;
+    }
+    if (a.line !== b.line) {
+      return b.line - a.line;
+    }
+    return a.dist - b.dist;
+  });
+  var out = [];
+  for (var k = 0; k < Math.min(matches.length, 10); k++) {
+    out.push({ line: matches[k].line, x: matches[k].x, y: matches[k].y, z: matches[k].z });
+  }
+  return { candidates: out, total: total };
+}
+
+function resumePublishStopPoint(candidate) {
+  try {
+    status.comms.resumeStopX = null;
+    status.comms.resumeStopY = null;
+    status.comms.resumeStopZ = null;
+    status.comms.resumeStopSafeZ = null;
+    status.comms.resumeStopUnits = null;
+    if (!candidate || !resumeEngine) {
+      return;
+    }
+    var lines = null;
+    if (candidate.source === 'shelved' && candidate.fileKey) {
+      var bankFile = resumeBankQueueFile(candidate.fileKey);
+      if (!fs.existsSync(bankFile)) {
+        return;
+      }
+      lines = fs.readFileSync(bankFile, 'utf8').split('\n');
+    } else {
+      lines = resumeLoadQueueLinesCached();
+    }
+    var pt = resumePointAtLine(lines, candidate.executed);
+    status.comms.resumeStopX = pt.x;
+    status.comms.resumeStopY = pt.y;
+    status.comms.resumeStopZ = pt.z;
+    status.comms.resumeStopSafeZ = pt.safeZ;
+    status.comms.resumeStopUnits = pt.units;
+  } catch (stopPointErr) {
+    debug_log('[Resume] stop-point publish failed: ' + stopPointErr.message);
+  }
+}
+// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) END ---
+
+// --- Manual Resume From Loaded File (index-v21, Dec 11 2026) BEGIN ---
+// v2.0.4: when the operator loads a file the program has NO recorded
+// stop for (e.g. the bank lived on a PC that died), Resume Job used to
+// dead-end at a warning whose question ("are you sure this is the
+// file?") had no Yes. Now the operator can confirm the loaded file;
+// the frontend uploads that exact loaded copy to /manualresume/prepare,
+// the server normalizes it exactly like runJob does (comments and
+// blanks stripped), and the manual dialog can then use the stopping
+// point readout, the reverse lookup, and a guided pickup against those
+// lines. Nothing runs until the operator confirms the pickup in the
+// manual dialog. Preparing a manual resume never touches the recorded
+// banks — a recorded job can still be resumed afterwards.
+var manualResumeState = null;
+
+function manualResumeNormalize(data) {
+  var out = [];
+  var raw = String(data || '').split('\n');
+  for (var i = 0; i < raw.length; i++) {
+    var line = raw[i].replace('%', '').split(';');
+    var tosend = line[0].trim();
+    if (tosend.length > 0) {
+      out.push(tosend);
+    }
+  }
+  return out;
+}
+
+function manualResumePrepare(fileName, fileSize, data) {
+  if (status.comms.connectionStatus === 3) {
+    throw new Error('a job is running — stop it before preparing a manual resume');
+  }
+  var lines = manualResumeNormalize(data);
+  if (!lines.length) {
+    throw new Error('the loaded file contains no executable G-code lines');
+  }
+  manualResumeState = {
+    fileName: String(fileName || 'job'),
+    fileSize: (typeof fileSize === 'number' && isFinite(fileSize) && fileSize > 0) ? Math.floor(fileSize) : null,
+    lines: lines,
+    preparedAt: new Date().getTime()
+  };
+  debug_log('[Manual Resume] prepared ' + manualResumeState.fileName + ' (' + lines.length + ' executable lines)');
+  return { fileName: manualResumeState.fileName, fileSize: manualResumeState.fileSize, total: lines.length };
+}
+
+function manualResumeLines() {
+  return (manualResumeState && manualResumeState.lines && manualResumeState.lines.length) ? manualResumeState.lines : null;
+}
+
+function resumeManualJob(requestedLine) {
+  if (!resumeEngine) {
+    resumeEmitInfo('Manual resume is unavailable (resume-engine.js missing).');
+    return;
+  }
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is already running — stop it before resuming another.');
+    return;
+  }
+  if (status.comms.connectionStatus < 1) {
+    resumeEmitInfo('Not connected to a machine — connect first, then resume.');
+    return;
+  }
+  var lines = manualResumeLines();
+  if (!lines) {
+    resumeEmitInfo('Manual resume is not ready: open Resume Job, choose "Yes — use this file", and let the program prepare the loaded file first.');
+    return;
+  }
+  resumeArchiveStateOnce();
+  var total = lines.length;
+  var pickup = (typeof requestedLine === 'number' && isFinite(requestedLine)) ? Math.floor(requestedLine) : 0;
+  pickup = Math.max(1, Math.min(pickup, total));
+  var plan = resumeEngine.buildResumePlan(lines, pickup);
+  gcodeQueue.length = 0;
+  queuePointer = 0;
+  sentBuffer.length = 0;
+  for (var p = 0; p < plan.preamble.length; p++) {
+    addQToEnd(plan.preamble[p]);
+  }
+  for (var i = plan.restartIndex; i < lines.length; i++) {
+    if (lines[i].length > 0) {
+      addQToEnd(lines[i]);
+    }
+  }
+  jobStartTime = new Date().getTime();
+  resumeJobMeta = {
+    fileName: manualResumeState.fileName + ' (resumed)',
+    fileKey: manualResumeState.fileKey || resumeBankKey(manualResumeState.fileName, manualResumeState.fileSize),
+    fileSize: manualResumeState.fileSize,
+    total: gcodeQueue.length,
+    startedAt: jobStartTime,
+    elapsedBaseMs: 0,
+    lineDomain: 'queue',
+    originFileName: manualResumeState.fileName,
+    originLineOffset: plan.restartIndex - plan.preamble.length
+  };
+  try {
+    resumeWriteFileAtomic(resumeQueueFile, gcodeQueue.join('\n'), true);
+  } catch (manualRequeueErr) {
+    debug_log('[Manual Resume] re-capture failed: ' + manualRequeueErr.message);
+  }
+  resumeWriteState(true);
+  jobGuardNoteStart(jobContentFingerprint(gcodeQueue.join('\n')), manualResumeState.fileName);
+  clearInterval(queueCounter);
+  queueCounter = setInterval(function() {
+    status.comms.queue = gcodeQueue.length - queuePointer
+    resumeCaptureProgress();
+    if (jogWindow) {
+      jogWindow.setProgressBar(queuePointer / gcodeQueue.length)
+    }
+  }, 500);
+  send1Q();
+  status.comms.connectionStatus = 3;
+  resumeJobLog('resumed', {
+    fileName: manualResumeState.fileName,
+    fileKey: resumeJobMeta.fileKey,
+    fileSize: manualResumeState.fileSize,
+    total: total,
+    executed: pickup
+  });
+  resumeEmitInfo('Manual resume (no recorded stop): the operator confirmed ' + manualResumeState.fileName + '; picking up at line ' + pickup + ' of ' + total + ', restarting from line ' + (plan.restartIndex + 1) + ' (' + plan.entryMode + ' entry). Make sure the machine is homed and the work zeros are untouched before the tool reaches the work.');
+}
+// --- Manual Resume From Loaded File (index-v21, Dec 11 2026) END ---
+
+
+function resumeCaptureClear() {
+  // Per-file banks (index-v16): a completed job's shelved bank (if any is
+  // still on the shelf for its key) is cleared too — it has nothing left
+  // to resume.
+  var clearedKey = resumeJobMeta ? (resumeJobMeta.fileKey || resumeBankKey(resumeJobMeta.fileName, resumeJobMeta.fileSize)) : null;
+  resumeJobMeta = null;
+  // Invalidate any async state write still in flight: without this its
+  // rename could resurrect the banked state file just deleted below.
+  resumeStateGeneration++;
+  resumeStateWritePending = null;
+  resumeLastBankedPointer = -1;
+  status.comms.resumeAvailable = false;
+  try {
+    // Restart Redesign (index-v18): take the backup chains too, or the
+    // boot recovery would resurrect a job that finished / was cleared.
+    resumeRemoveWithBackups(resumeStateFile);
+    resumeRemoveWithBackups(resumeQueueFile);
+  } catch (resumeClearErr) {
+    debug_log('E-Stop Job Resume: clear failed: ' + resumeClearErr.message);
+  }
+  if (clearedKey) {
+    resumeRemoveBank(clearedKey);
+  }
+  resumePublishRecovery();
+}
+
+function resumeRestoreAvailability() {
+  // Once per run: if a previous session banked an unfinished job (the app
+  // or the machine died mid-job), offer it for resume in this session too.
+  if (resumeRestored) {
+    return;
+  }
+  resumeRestored = true;
+  if (!resumeEngine) {
+    return;
+  }
+  // Restart Redesign (index-v18): validate the on-disk records before
+  // anything reads them — a crash can leave a primary zeroed or torn,
+  // in which case the newest valid backup takes its place.
+  resumeBootRecoverFiles();
+  try {
+    // Per-file banks (index-v16): publish whatever is on the shelf. A
+    // legacy single bank needs no migration step — it IS the active bank
+    // below, and the shelve-on-capture path files it into the store the
+    // first time a different job starts.
+    resumePublishBanks();
+    var bankCount = (status.comms.resumeBanks || []).length;
+    if (bankCount > 0) {
+      debug_log('E-Stop Job Resume: ' + bankCount + ' shelved bank(s) available in the per-file store');
+    }
+    if (fs.existsSync(resumeStateFile) && fs.existsSync(resumeQueueFile)) {
+      var savedResume = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+      if (savedResume && !savedResume.finished && savedResume.executedPointer > 0 && savedResume.executedPointer < savedResume.total) {
+        status.comms.resumeAvailable = true;
+        status.comms.resumeFileName = savedResume.fileName;
+        status.comms.resumeFileKey = savedResume.fileKey || resumeBankKey(savedResume.fileName, savedResume.fileSize);
+        status.comms.resumeFileSize = (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null;
+        status.comms.resumeExecuted = savedResume.executedPointer;
+        status.comms.resumeTotal = savedResume.total;
+        status.comms.resumeLineDomain = savedResume.lineDomain || 'file';
+        status.comms.resumeOriginFileName = savedResume.originFileName || null;
+        status.comms.resumeOriginLineOffset = (typeof savedResume.originLineOffset === 'number') ? savedResume.originLineOffset : null;
+        debug_log('E-Stop Job Resume: interrupted job available: ' + savedResume.fileName + ' at line ' + savedResume.executedPointer + ' of ' + savedResume.total);
+      }
+    }
+    resumePublishRecovery();
+  } catch (resumeRestoreErr) {
+    debug_log('E-Stop Job Resume: restore check failed: ' + resumeRestoreErr.message);
+  }
+}
+
+// Per-file banks (index-v16): the frontend emits resumeSelectBank when a
+// loaded file has a shelved bank. Promote that bank back to the active
+// bank files so the existing Resume button / dialog / resumeLastJob flow
+// work on it unchanged. Any different unfinished active bank is shelved
+// first — switching files never destroys a resume point.
+function resumePromoteBank(key) {
+  if (!resumeEngine || !key) {
+    return;
+  }
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is running — its bank cannot be swapped right now.');
+    return;
+  }
+  try {
+    var activeKey = null;
+    if (fs.existsSync(resumeStateFile)) {
+      var activeState = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+      if (activeState) {
+        activeKey = activeState.fileKey || resumeBankKey(activeState.fileName, activeState.fileSize);
+      }
+    }
+    if (activeKey === key) {
+      return; // already the active bank; the Resume offer already points at it
+    }
+    var store = resumeLoadBanks();
+    var entry = store.banks[key];
+    if (!entry) {
+      return;
+    }
+    var shelfQueue = resumeBankQueueFile(key);
+    if (!fs.existsSync(shelfQueue)) {
+      debug_log('E-Stop Job Resume: shelved queue missing for key ' + key);
+      return;
+    }
+    resumeShelveActiveBank(key);
+    store = resumeLoadBanks(); // reload: shelving just rewrote the store
+    // Authoritative swap: bump the generation so no in-flight async
+    // progress write can rename over the promoted bank.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    fs.copyFileSync(shelfQueue, resumeQueueFile);
+    resumeFsyncFile(resumeQueueFile);
+    var promotedState = {
+      fileName: entry.fileName,
+      fileKey: entry.fileKey,
+      fileSize: entry.fileSize,
+      total: entry.total,
+      sentPointer: entry.sentPointer,
+      executedPointer: entry.executedPointer,
+      lineDomain: entry.lineDomain || 'file',
+      originFileName: entry.originFileName || null,
+      originLineOffset: (typeof entry.originLineOffset === 'number') ? entry.originLineOffset : null,
+      startedAt: entry.startedAt,
+      updatedAt: entry.updatedAt,
+      finished: false
+    };
+    resumeWriteFileAtomic(resumeStateFile, JSON.stringify(promotedState), true);
+    resumeLastBankedPointer = entry.executedPointer;
+    delete store.banks[key];
+    resumeSaveBanks(store);
+    if (fs.existsSync(shelfQueue)) {
+      fs.unlinkSync(shelfQueue);
+    }
+    status.comms.resumeAvailable = true;
+    status.comms.resumeFileName = entry.fileName;
+    status.comms.resumeFileKey = entry.fileKey;
+    status.comms.resumeFileSize = entry.fileSize;
+    status.comms.resumeExecuted = entry.executedPointer;
+    status.comms.resumeTotal = entry.total;
+    status.comms.resumeLineDomain = entry.lineDomain || 'file';
+    status.comms.resumeOriginFileName = entry.originFileName || null;
+    status.comms.resumeOriginLineOffset = (typeof entry.originLineOffset === 'number') ? entry.originLineOffset : null;
+    resumePublishRecovery();
+    resumeEmitInfo('Bank for ' + entry.fileName + ' restored: stopped at line ' + entry.executedPointer + ' of ' + entry.total + ' — press Resume Job to pick it up.');
+    debug_log('E-Stop Job Resume: bank promoted for ' + entry.fileName + ' at line ' + entry.executedPointer);
+  } catch (resumePromoteErr) {
+    debug_log('E-Stop Job Resume: bank promotion failed: ' + resumePromoteErr.message);
+  }
+}
+
+// --- Assign a file identity to a bank that has none (index-v17, Dec 8 2026)
+// Dennis's addition to per-file banks: legacy banks know only their stop
+// line (fileName is literally "job (resumed)...", no real name / size),
+// and index-v16 could only heal that identity by resuming with the real
+// file loaded. Dennis may need to run ANOTHER file first (his example:
+// a clearance pocket around a deep carve, because the bit is too short
+// and the router would hit the top of the material), so the Resume
+// dialog now lets him TELL the bank which file it belongs to: the
+// frontend sends the chosen file's name (+ size when picked through the
+// file picker) and this updates the ACTIVE bank's state in place. From
+// then on shelving / return-offers key on that identity exactly as for
+// any index-v16 bank.
+function resumeAssignBankIdentity(fileName, fileSize) {
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is running - bank identity can only be assigned while stopped.');
+    return;
+  }
+  var cleanName = String(fileName || '').replace(/[\r\n]/g, ' ').trim();
+  if (!cleanName) {
+    resumeEmitInfo('No file name given - bank identity not assigned.');
+    return;
+  }
+  var cleanSize = (typeof fileSize === 'number' && isFinite(fileSize) && fileSize > 0) ? Math.floor(fileSize) : null;
+  try {
+    if (!fs.existsSync(resumeStateFile) || !fs.existsSync(resumeQueueFile)) {
+      resumeEmitInfo('No interrupted job bank was found to assign.');
+      return;
+    }
+    var state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    if (!resumeBankIsUnfinished(state)) {
+      resumeEmitInfo('The banked job is already finished - nothing to assign.');
+      return;
+    }
+    var oldKey = state.fileKey || resumeBankKey(state.fileName, state.fileSize);
+    state.fileName = cleanName;
+    state.fileSize = cleanSize;
+    state.fileKey = resumeBankKey(cleanName, cleanSize);
+    state.updatedAt = new Date().getTime();
+    // Authoritative write: supersede any async progress snapshot still in
+    // flight so it cannot rename the old identity back over this one.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    resumeWriteFileAtomic(resumeStateFile, JSON.stringify(state), true);
+    resumeLastBankedPointer = state.executedPointer;
+    // If the stopped job's capture meta is still around, keep it in step
+    // so a later state write cannot resurrect the old identity.
+    if (resumeJobMeta && resumeJobMeta.total === state.total) {
+      resumeJobMeta.fileName = cleanName;
+      resumeJobMeta.fileKey = state.fileKey;
+      resumeJobMeta.fileSize = cleanSize;
+    }
+    status.comms.resumeAvailable = true;
+    status.comms.resumeFileName = state.fileName;
+    status.comms.resumeFileKey = state.fileKey;
+    status.comms.resumeFileSize = state.fileSize;
+    // If this bank had also been shelved under its old key (an earlier
+    // session can shelve the legacy bank), drop that stale shelf entry:
+    // the identity lives in the active bank now, under the new key.
+    if (oldKey && oldKey !== state.fileKey) {
+      resumeRemoveBank(oldKey);
+    }
+    var sizeText = cleanSize ? ' (' + cleanSize + ' bytes)' : ' (size unknown)';
+    resumeEmitInfo('Bank assigned to file ' + cleanName + sizeText + ' at line ' + state.executedPointer + ' of ' + state.total + ' - load that file any time to resume it; other files can run first.');
+    debug_log('E-Stop Job Resume: bank assigned to file ' + cleanName + ' (key ' + state.fileKey + ') at line ' + state.executedPointer + ' of ' + state.total);
+  } catch (resumeAssignErr) {
+    debug_log('E-Stop Job Resume: bank assignment failed: ' + resumeAssignErr.message);
+    resumeEmitInfo('Bank assignment failed: ' + resumeAssignErr.message);
+  }
+}
+// --- end resumeAssignBankIdentity (index-v17)
+
+function resumeEmitInfo(text) {
+  io.sockets.emit('data', {
+    'command': '[job resume]',
+    'response': text,
+    'type': 'info'
+  });
+}
+
+function resumeLastJob(requestedLine, adoptIdentity, override) {
+  if (!resumeEngine) {
+    resumeEmitInfo('Job resume is unavailable (resume-engine.js missing).');
+    return;
+  }
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is already running — stop it before resuming another.');
+    return;
+  }
+  if (status.comms.connectionStatus < 1) {
+    resumeEmitInfo('Not connected to a machine — connect first, then resume.');
+    return;
+  }
+  // v2.0.2: archive the current records before the resume re-capture
+  // overwrites them (once per launch).
+  resumeArchiveStateOnce();
+  var savedResume;
+  var savedLines;
+  try {
+    savedResume = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    savedLines = fs.readFileSync(resumeQueueFile, 'utf8').split('\n');
+  } catch (resumeReadErr) {
+    resumeEmitInfo('No interrupted job was found to resume.');
+    return;
+  }
+  if (!savedResume || savedResume.finished || !savedLines.length) {
+    resumeEmitInfo('No interrupted job was found to resume.');
+    return;
+  }
+  // Per-file banks (index-v16): banks written before file identity was
+  // threaded through /runjob carry no fileKey (the live Dec 8 bank is
+  // literally named "job (resumed)..."). When the operator resumes with
+  // the real file loaded, the frontend passes that file's name + size:
+  // adopt it as this bank's identity so shelving, completion-clearing and
+  // the return-offer all key on the real file from here on.
+  if (!savedResume.fileKey && adoptIdentity && adoptIdentity.fileName) {
+    savedResume.fileName = adoptIdentity.fileName;
+    savedResume.fileSize = (typeof adoptIdentity.fileSize === 'number' && adoptIdentity.fileSize > 0) ? Math.floor(adoptIdentity.fileSize) : null;
+    savedResume.fileKey = resumeBankKey(savedResume.fileName, savedResume.fileSize);
+    debug_log('E-Stop Job Resume: legacy bank adopted file identity: ' + savedResume.fileName + ' (key ' + savedResume.fileKey + ')');
+  }
+  // The operator may type a line number in the Resume dialog to pick the
+  // pickup point themselves (Dennis's spec). It is clamped to the file and
+  // never past the recorded stop point: the controller may not have cut
+  // beyond it, so resuming past it could skip uncut material. (index-v18:
+  // an explicit operator override confirmed in the dialog is the one
+  // exception — see resumeComputeStopPointer. Either way the outcome is
+  // announced in the log; the clamp is never silent anymore.)
+  var stopPointer = resumeComputeStopPointer(savedResume.executedPointer, savedLines.length, requestedLine, !!override);
+  if (typeof requestedLine === 'number' && isFinite(requestedLine) && stopPointer !== savedResume.executedPointer) {
+    if (override && stopPointer > savedResume.executedPointer) {
+      resumeEmitInfo('Resume line set by operator OVERRIDE: starting at line ' + stopPointer + ' — PAST the recorded stop point (line ' + savedResume.executedPointer + '). The operator confirmed this in the dialog; material between the stop point and line ' + stopPointer + ' will NOT be cut by this resume.');
+    } else {
+      resumeEmitInfo('Resume line set by operator: line ' + stopPointer + ' (recorded stop point was line ' + savedResume.executedPointer + ').');
+    }
+  } else if (typeof requestedLine === 'number' && isFinite(requestedLine) && Math.floor(requestedLine) > savedResume.executedPointer && !override) {
+    resumeEmitInfo('Requested line ' + Math.floor(requestedLine) + ' is past the recorded stop point (line ' + savedResume.executedPointer + ') and no override was confirmed — resuming from the recorded stop point.');
+  }
+  var plan = resumeEngine.buildResumePlan(savedLines, stopPointer);
+  gcodeQueue.length = 0;
+  queuePointer = 0;
+  sentBuffer.length = 0;
+  for (var p = 0; p < plan.preamble.length; p++) {
+    addQToEnd(plan.preamble[p]);
+  }
+  for (var i = plan.restartIndex; i < savedLines.length; i++) {
+    if (savedLines[i].length > 0) {
+      addQToEnd(savedLines[i]);
+    }
+  }
+  jobStartTime = new Date().getTime();
+  // Re-capture the resumed job so progress banking and the completion
+  // clear keep working exactly as for a fresh job.
+  resumeJobMeta = {
+    fileName: savedResume.fileName + ' (resumed)',
+    // The bank's identity stays the ORIGINAL file's key, not the
+    // " (resumed)" display name: completion clears the right shelf entry
+    // and a later switch shelves the resumed job under its real file.
+    fileKey: savedResume.fileKey || resumeBankKey(savedResume.fileName, savedResume.fileSize),
+    fileSize: (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null,
+    total: gcodeQueue.length,
+    startedAt: jobStartTime,
+    elapsedBaseMs: (typeof savedResume.elapsedMs === 'number') ? savedResume.elapsedMs : 0,
+    lineDomain: 'queue',
+    originFileName: savedResume.originFileName || savedResume.fileName,
+    originLineOffset: plan.restartIndex - plan.preamble.length
+  };
+  try {
+    resumeWriteFileAtomic(resumeQueueFile, gcodeQueue.join('\n'), true);
+  } catch (resumeRequeueErr) {
+    debug_log('E-Stop Job Resume: re-capture failed: ' + resumeRequeueErr.message);
+  }
+  resumeWriteState(true);
+  jobGuardNoteStart(jobContentFingerprint(gcodeQueue.join('\n')), savedResume.fileName); // Duplicate-Job Guard (index-v19): a resumed job is an active job too
+  clearInterval(queueCounter);
+  queueCounter = setInterval(function() {
+    status.comms.queue = gcodeQueue.length - queuePointer
+    resumeCaptureProgress();
+    if (jogWindow) {
+      jogWindow.setProgressBar(queuePointer / gcodeQueue.length)
+    }
+  }, 500);
+  send1Q(); // send first line
+  status.comms.connectionStatus = 3;
+  resumeJobLog('resumed', {
+    fileName: savedResume.fileName,
+    fileKey: savedResume.fileKey || null,
+    fileSize: (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null,
+    total: savedResume.total,
+    executed: stopPointer
+  });
+  if (plan.entryMode === 'groove') {
+    resumeEmitInfo('Resuming ' + savedResume.fileName + ': stopped at executed line ' + stopPointer + ' of ' + savedResume.total + '; no safe retract within ' + plan.retractWindow + ' lines of the pickup, so re-entering the cut groove at line ' + (plan.restartIndex + 1) + '. Make sure the machine is homed and Z is re-zeroed before the tool reaches the work.');
+  } else {
+    resumeEmitInfo('Resuming ' + savedResume.fileName + ': stopped at executed line ' + stopPointer + ' of ' + savedResume.total + '; restarting from line ' + (plan.restartIndex + 1) + ' at the last safe retract. Make sure the machine is homed and Z is re-zeroed before the tool reaches the work.');
+  }
 }
 var jobStartTime = false;
 var jobCompletedMsg = ""; // message sent when job is done
@@ -369,7 +2226,11 @@ function checkPowerSettings() {
 
 var oldiplist;
 var oldpinslist;
-const iconPath = path.join(__dirname, 'app/icon.png');
+// v3.1.1 (Dennis, Dec 12 2026): the base identity icon (tray,
+// balloon, taskbar overlay) is the SBL logo -- the same
+// app/img/sbl-logo.jpg the program header and splash use.
+// app/icon.png was the OpenBuilds gear.
+const iconPath = path.join(__dirname, 'app/img/sbl-logo.jpg');
 const iconNoComm = path.join(__dirname, 'app/icon-notconnected.png');
 const iconPlay = path.join(__dirname, 'app/icon-play.png');
 const iconStop = path.join(__dirname, 'app/icon-stop.png');
@@ -500,7 +2361,23 @@ var status = {
       networkDevices: [],
       activePort: "" // or activeIP in the case of wifi/telnet?
     },
-    alarm: ""
+    alarm: "",
+    // SBL v3.1: the MAIN window's units choice ('mm' / 'in'), reported
+    // by the frontend (jog.js mmMode/inMode emit setDisplayUnits) so
+    // every other status consumer -- the Mini DRO above all -- mirrors
+    // the main DRO instead of guessing. Defaults to mm until the main
+    // window reports in (it does on load).
+    displayUnits: "mm"
+  },
+  // SBL v3.1: live job progress (see sblJobProgressCompute above);
+  // refreshed by the frontend update loop before every broadcast.
+  job: {
+    active: false,
+    executed: 0,
+    total: 0,
+    percent: 0,
+    elapsedMs: 0,
+    etaMs: null
   },
   interface: {
     diskdrive: false,
@@ -615,6 +2492,11 @@ app.post('/runjob', (req, res) => {
         isJob: true,
         //completedMsg: "",
         data: data,
+        // Per-file banks (index-v16): the frontend appends the loaded
+        // file's real name + size to the form; until now /runjob dropped
+        // them and every bank was captured under the fallback name "job".
+        fileName: (req.body && req.body.fileName) ? String(req.body.fileName) : undefined,
+        fileSize: (req.body && req.body.fileSize) ? parseInt(req.body.fileSize, 10) : undefined,
       }
       runJob(object)
     });
@@ -623,6 +2505,37 @@ app.post('/runjob', (req, res) => {
   });
 });
 
+
+// Manual-resume prepare (index-v21): the frontend uploads the exact
+// loaded copy of a file that has no recorded stop; the server keeps its
+// normalized lines in memory for the stopping-point readout, the
+// reverse lookup, and resumeManualJob. Nothing is queued or run here.
+app.post('/manualresume/prepare', (req, res) => {
+  let upload = multer({
+    storage: storage
+  }).single('file');
+  upload(req, res, function(err) {
+    if (err instanceof multer.MulterError) {
+      return res.status(400).json({ ok: false, error: String(err) });
+    } else if (err) {
+      return res.status(400).json({ ok: false, error: String(err) });
+    }
+    fs.readFile(req.file.path, 'utf8', function(readErr, data) {
+      if (readErr) {
+        return res.status(400).json({ ok: false, error: readErr.message });
+      }
+      try {
+        var prepared = manualResumePrepare(
+          (req.body && req.body.fileName) ? String(req.body.fileName) : undefined,
+          (req.body && req.body.fileSize) ? parseInt(req.body.fileSize, 10) : undefined,
+          data);
+        return res.json({ ok: true, fileName: prepared.fileName, fileSize: prepared.fileSize, total: prepared.total });
+      } catch (prepErr) {
+        return res.status(400).json({ ok: false, error: prepErr.message });
+      }
+    });
+  });
+});
 
 // File Post
 app.post('/upload', function(req, res) {
@@ -693,6 +2606,8 @@ io.on("connection", function(socket) {
   // Global Update loop
   clearInterval(frontEndUpdateLoop);
   frontEndUpdateLoop = setInterval(function() {
+    resumeRestoreAvailability();
+    sblRefreshJobProgress();
     io.sockets.emit("status", status);
   }, 100);
 
@@ -700,6 +2615,307 @@ io.on("connection", function(socket) {
   sysinfoUpdateLoop = setInterval(function() {
     io.sockets.emit("sysinfo", systemInformation);
   }, 1000 * 60);
+
+  // --- Projects + Carve Database (index-v23, v3.0, Dec 11 2026) BEGIN ---
+  function projectsFail(event, err) {
+    socket.emit(event, {
+      ok: false,
+      error: (err && err.message) ? err.message : 'Something went wrong.'
+    });
+  }
+
+  function projectsSendOpenResult(id) {
+    var opened = projectsEngine.openProject(id);
+    socket.emit('projectsOpenResult', {
+      ok: true,
+      project: opened.project,
+      mismatches: opened.mismatches
+    });
+  }
+
+  function projectsSendConfig() {
+    if (!projectsEngine) {
+      socket.emit('projectsConfig', {
+        ok: false,
+        projectsRoot: null,
+        dbReady: false,
+        error: 'Projects are unavailable — the engine failed to start.'
+      });
+      return;
+    }
+    var projectsCfg = projectsEngine.getConfig();
+    socket.emit('projectsConfig', {
+      ok: true,
+      projectsRoot: projectsCfg.projectsRoot,
+      dbReady: projectsCfg.dbReady
+    });
+  }
+
+  socket.on('projectsGetConfig', function() {
+    projectsSendConfig();
+  });
+
+  socket.on('projectsPickRoot', function() {
+    if (!projectsEngine) {
+      projectsSendConfig();
+      return;
+    }
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openDirectory', 'createDirectory'],
+      title: 'Choose the Projects folder'
+    }).then(function(pickResult) {
+      if (!pickResult.canceled && pickResult.filePaths && pickResult.filePaths[0]) {
+        try {
+          projectsEngine.setRoot(pickResult.filePaths[0]);
+        } catch (rootErr) {
+          socket.emit('toastError', 'Projects: ' + rootErr.message);
+        }
+      }
+      projectsSendConfig();
+    }).catch(function(pickErr) {
+      projectsSendConfig();
+    });
+  });
+
+  socket.on('projectsSetRoot', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      projectsEngine.setRoot(data && data.path);
+    } catch (setRootErr) {
+      socket.emit('toastError', 'Projects: ' + setRootErr.message);
+    }
+    projectsSendConfig();
+  });
+
+  socket.on('projectsList', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      socket.emit('projectsListResult', {
+        ok: true,
+        projects: projectsEngine.listProjects(data || {})
+      });
+    } catch (listErr) {
+      projectsFail('projectsListResult', listErr);
+    }
+  });
+
+  socket.on('projectsPhoto', function(data) {
+    var photoUrl = null;
+    try {
+      if (projectsEngine && data && data.id) {
+        photoUrl = projectsEngine.photoDataUrl(data.id);
+      }
+    } catch (photoErr) {}
+    socket.emit('projectsPhotoResult', {
+      id: data && data.id,
+      dataUrl: photoUrl
+    });
+  });
+
+  socket.on('projectsPickStepFiles', function() {
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openFile', 'multiSelections'],
+      title: 'Choose the step G-code files (in run order)',
+      filters: [{ name: 'G-code', extensions: ['gcode', 'nc', 'tap', 'cnc', 'txt'] }, { name: 'All files', extensions: ['*'] }]
+    }).then(function(pickResult) {
+      socket.emit('projectsStepFilesPicked', {
+        paths: (!pickResult.canceled && pickResult.filePaths) ? pickResult.filePaths : []
+      });
+    }).catch(function(pickErr) {
+      socket.emit('projectsStepFilesPicked', { paths: [] });
+    });
+  });
+
+  socket.on('projectsPickPhoto', function() {
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openFile'],
+      title: 'Choose a photo of the finished piece',
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png'] }]
+    }).then(function(pickResult) {
+      socket.emit('projectsPhotoPicked', {
+        path: (!pickResult.canceled && pickResult.filePaths) ? pickResult.filePaths[0] : null
+      });
+    }).catch(function(pickErr) {
+      socket.emit('projectsPhotoPicked', { path: null });
+    });
+  });
+
+  socket.on('projectsCreate', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var createdProject = projectsEngine.createProject(data || {});
+      socket.emit('projectsCreateResult', {
+        ok: true,
+        project: createdProject.manifest
+      });
+    } catch (createErr) {
+      projectsFail('projectsCreateResult', createErr);
+    }
+  });
+
+  socket.on('projectsOpen', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      projectsSendOpenResult(data && data.id);
+    } catch (openErr) {
+      projectsFail('projectsOpenResult', openErr);
+    }
+  });
+
+  socket.on('projectsAcceptStep', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var acceptedStep = projectsEngine.acceptChangedStep(data && data.id, data && data.order);
+      // Design Q4: accepting a changed step clears that step's resume
+      // bank — the bank belongs to the OLD file version and must
+      // never be offered as a resume point for the new one.
+      var oldBankKey = resumeBankKey(acceptedStep.oldIdentity.fileName, acceptedStep.oldIdentity.fileSize);
+      var activeBankState = null;
+      try {
+        if (fs.existsSync(resumeStateFile)) {
+          activeBankState = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+        }
+      } catch (activeReadErr) {}
+      if (activeBankState && (activeBankState.fileKey || resumeBankKey(activeBankState.fileName, activeBankState.fileSize)) === oldBankKey) {
+        resumeCaptureClear();
+      } else {
+        resumeRemoveBank(oldBankKey);
+      }
+      projectsSendOpenResult(data.id);
+    } catch (acceptErr) {
+      projectsFail('projectsOpenResult', acceptErr);
+    }
+  });
+
+  socket.on('projectsDeclineStep', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      projectsEngine.declineChangedStep(data && data.id, data && data.order);
+      projectsSendOpenResult(data.id);
+    } catch (declineErr) {
+      projectsFail('projectsOpenResult', declineErr);
+    }
+  });
+
+  socket.on('projectsSetZZero', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      projectsEngine.setZZero(data && data.id, data && data.zZeroReference);
+      projectsSendOpenResult(data.id);
+    } catch (zErr) {
+      projectsFail('projectsOpenResult', zErr);
+    }
+  });
+
+  socket.on('projectsStartRun', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var runResult = projectsEngine.startRun(data && data.id, {
+        blankThickness: (data && typeof data.blankThickness === 'number') ? data.blankThickness : null,
+        speciesUsed: data && data.speciesUsed,
+        flattened: !!(data && data.flattened)
+      });
+      projectsPublishStatus();
+      socket.emit('projectsStartRunResult', {
+        ok: true,
+        runNumber: runResult.runNumber,
+        needsWizard: runResult.needsWizard,
+        firstOrder: runResult.firstOrder,
+        belowMin: runResult.belowMin,
+        flattenOrder: runResult.flattenOrder
+      });
+    } catch (runErr) {
+      projectsFail('projectsStartRunResult', runErr);
+    }
+  });
+
+  socket.on('projectsLoadStep', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var loadedStep = projectsEngine.loadStep(data && data.id, data && data.order);
+      // Same event the file-open path uses: the frontend loads the
+      // step into the editor exactly like an opened file, then runs it.
+      io.sockets.emit('gcodeupload', {
+        gcode: loadedStep.content,
+        filename: loadedStep.fileName
+      });
+      uploadedgcode = loadedStep.content;
+      socket.emit('projectsStepLoaded', {
+        ok: true,
+        id: data.id,
+        order: data.order,
+        fileName: loadedStep.fileName
+      });
+    } catch (loadStepErr) {
+      socket.emit('projectsStepLoaded', {
+        ok: false,
+        id: data && data.id,
+        order: data && data.order,
+        error: loadStepErr.message
+      });
+    }
+  });
+
+  socket.on('projectsStepStarted', function(data) {
+    try {
+      if (projectsEngine && data && data.id) {
+        projectsEngine.noteStepStarted(data.id, data.order);
+        projectsPublishStatus();
+      }
+    } catch (stepStartErr) {
+      debug_log('[Projects] step start note failed: ' + stepStartErr.message);
+    }
+  });
+
+  socket.on('projectsArmWizardCapture', function(data) {
+    try {
+      if (projectsEngine && data && data.id) {
+        projectsEngine.armWizardCapture(data.id);
+      }
+    } catch (armErr) {
+      debug_log('[Projects] wizard capture arm failed: ' + armErr.message);
+    }
+  });
+
+  socket.on('openMiniDro', function() {
+    showMiniDroWindow();
+  });
+
+  socket.on('closeMiniDro', function() {
+    closeMiniDroWindow();
+  });
+
+  socket.on('toggleMiniDro', function() {
+    toggleMiniDroWindow();
+  });
+
+  // SBL v3.1: the main frontend reports its units choice here (on
+  // load and on every mm/inch toggle) so the broadcast -- and with it
+  // the Mini DRO -- mirrors the main window's DRO units.
+  socket.on('setDisplayUnits', function(units) {
+    if (units === 'in' || units === 'mm') {
+      status.comms.displayUnits = units;
+    }
+  });
+  // --- Projects + Carve Database (index-v23, v3.0, Dec 11 2026) END ---
 
   socket.on("scannetwork", function(data) {
     scanForTelnetDevices(data)
@@ -736,20 +2952,6 @@ io.on("connection", function(socket) {
     })
   })
 
-  socket.on("openbuilds", function(data) {
-    const {
-      shell
-    } = require('electron')
-    shell.openExternal('https://www.openbuilds.com')
-  });
-
-  socket.on("openbuildspartstore", function(data) {
-    const {
-      shell
-    } = require('electron')
-    shell.openExternal('https://www.openbuildspartstore.com')
-  });
-
   socket.on("carveco", function(data) {
     const {
       shell
@@ -757,46 +2959,37 @@ io.on("connection", function(socket) {
     shell.openExternal('https://carveco.com/carveco-software-range/?ref=openbuilds')
   });
 
-  socket.on("fabber", function(data) {
+  // v3.1.1 (Dennis, Dec 12 2026 16:53/16:55 EST): the two SBL
+  // ribbon buttons in the Projects group -- "Buy Me a Coffee" and
+  // "Feedback" -- wired exactly like the link handlers above: the
+  // frontend emits, the server opens the default browser. Neither
+  // touches the machine connection or any job state, so both work
+  // connected or not. The OpenBuilds link handlers that used to sit
+  // in this block were removed the same day on Dennis's order.
+  socket.on("buymeacoffee", function(data) {
     const {
       shell
     } = require('electron')
-    shell.openExternal('https://www.getfabber.com/openbuilds?ref=OpenBuilds')
+    shell.openExternal('https://buymeacoffee.com/struckbylightningpa')
   });
 
-  socket.on("lightburn", function(data) {
+  socket.on("sblfeedback", function(data) {
     const {
       shell
     } = require('electron')
-    shell.openExternal('https://openbuildspartstore.com/lightburn/')
+    shell.openExternal('https://github.com/struckbylightningpa-creator/OpenBuilds-CONTROL/issues/new')
   });
 
-  socket.on("vectric", function(data) {
+  // v3.1.1 fourth pass (Dennis, Dec 12 2026 17:05 EST): the
+  // "Visit / SBL Designs" ribbon button is restored, repointed at
+  // Dennis's own website. Its previous incarnation emitted the
+  // removed 'openbuilds' event and opened the OpenBuilds website;
+  // this handler opens sbldesigns.art and nothing else.
+  socket.on("visitsbldesigns", function(data) {
     const {
       shell
     } = require('electron')
-    shell.openExternal('https://openbuildspartstore.com/vectric/')
-  });
-
-  socket.on("opencam", function(data) {
-    const {
-      shell
-    } = require('electron')
-    shell.openExternal('https://cam.openbuilds.com')
-  });
-
-  socket.on("opendocs", function(data) {
-    const {
-      shell
-    } = require('electron')
-    shell.openExternal('https://docs.openbuilds.com/')
-  });
-
-  socket.on("openforum", function(data) {
-    const {
-      shell
-    } = require('electron')
-    shell.openExternal('https://openbuilds.com/threads/openbuilds-control-software.13121/')
+    shell.openExternal('https://sbldesigns.art')
   });
 
   socket.on("gpuinfo", function(data) {
@@ -833,7 +3026,18 @@ io.on("connection", function(socket) {
   });
 
   socket.on("minimisetotray", function(data) {
-    jogWindow.hide();
+    // SBL (v3.1.12, Dec 12 2026): the titlebar X button
+    // emits this. It used to hide the window to the tray
+    // ("Close to Tray"). Dennis (20:50 EST): "If I click
+    // the X button on the main control, I do not want it
+    // to minimize to the taskbar or the system panel with
+    // an icon. I actually want the program to close." The
+    // X now runs the ordinary quit -- the process exits
+    // and the tray icon dies with it. (The button is
+    // labelled "Close" in app/index.html from this
+    // version; the Minimize button next to it is
+    // untouched.)
+    electronApp.quit();
   });
 
   socket.on("minimize", function(data) {
@@ -866,19 +3070,8 @@ io.on("connection", function(socket) {
     electronApp.exit(0);
   });
 
-  socket.on("applyUpdate", function(data) {
-    autoUpdater.quitAndInstall();
-  })
-
-  socket.on("downloadUpdate", function(data) {
-    if (!updateIsDownloading) {
-      if (typeof autoUpdater !== 'undefined') {
-        autoUpdater.checkForUpdates();
-      } else {
-        debug_log("autoUpdater not found")
-      }
-    }
-  })
+  // v3.1.1: the update socket hooks went out with the
+  // OpenBuilds auto-updater (Dennis, Dec 12 2026).
 
   socket.on("flashGrbl", function(data) {
 
@@ -1436,6 +3629,13 @@ io.on("connection", function(socket) {
             stopPort();
           } // end of machine identification
 
+          // SBL TWEAK: learn the controller's report units from Grbl
+          // settings dumps ($$ is already requested on connect). $13=1
+          // means the controller reports positions in inches, not mm.
+          if (data.indexOf("$13=") === 0) {
+            status.machine.firmware.reportInches = (data.charAt(4) === "1");
+          }
+
           // Machine Feedback: Position
           if (data.indexOf("<") === 0) {
             // debug_log(' Got statusReport (Grbl & Smoothieware)')
@@ -1473,6 +3673,14 @@ io.on("connection", function(socket) {
                 var alarmCode = parseInt(data.split(':')[1]);
                 debug_log('ALARM: ' + alarmCode + ' - ' + grblStrings.alarms(alarmCode));
                 status.comms.alarm = alarmCode + ' - ' + grblStrings.alarms(alarmCode)
+                if (resumeJobMeta) {
+                  // SBL v3.0 defect fix (Dec 11 2026): an alarm during a
+                  // job means the job STOPPED, not finished. Remember
+                  // it here; when the queue drains after the unlock,
+                  // send1Q's end-of-job decision (resumeJobEndDecision)
+                  // banks the job as interrupted instead of completed.
+                  resumeAlarmStopPending = true;
+                }
                 if (alarmCode != 5) {
                   io.sockets.emit("toastErrorAlarm", 'ALARM: ' + alarmCode + ' - ' + grblStrings.alarms(alarmCode) + " [ " + command + " ]")
                 }
@@ -1661,13 +3869,13 @@ io.on("connection", function(socket) {
             if (status.interface.connected) {
               var output = {
                 'command': 'connect',
-                'response': `ERROR!:  Connection established to INTERFACE, but no response from Grbl on the upstream controller. See https://docs.openbuilds.com/interface for more details. Closing port ` + port.path,
+                'response': `ERROR!:  Connection established to INTERFACE, but no response from Grbl on the upstream controller. Closing port ` + port.path,
                 'type': 'error'
               }
             } else {
               var output = {
                 'command': 'connect',
-                'response': `ERROR!:  No Response from Controller - See https://docs.openbuilds.com/doku.php?id=docs:blackbox:faq-usb-connection-failed for troubleshooting information. Closing port ` + port.path,
+                'response': `ERROR!:  No Response from Controller. Closing port ` + port.path,
                 'type': 'error'
               }
             }
@@ -1748,6 +3956,115 @@ io.on("connection", function(socket) {
     runJob(object);
   });
 
+  socket.on('resumeLastJob', function(data) {
+    // The Resume dialog may pass {lineNumber: N} when the operator typed a
+    // pickup line; a bare true / no payload resumes from the recorded stop.
+    // It also passes {fileName, fileSize} of the file loaded in the page so
+    // a legacy keyless bank can adopt its real identity (index-v16).
+    var requestedLine = null;
+    var adoptIdentity = null;
+    var override = false;
+    if (data && typeof data === 'object') {
+      if (data.lineNumber !== undefined && data.lineNumber !== null && data.lineNumber !== '') {
+        var parsedLine = parseInt(data.lineNumber, 10);
+        if (!isNaN(parsedLine)) {
+          requestedLine = parsedLine;
+        }
+      }
+      if (data.override === true) {
+        override = true;
+      }
+      if (data.fileName) {
+        var parsedSize = parseInt(data.fileSize, 10);
+        adoptIdentity = {
+          fileName: String(data.fileName),
+          fileSize: isNaN(parsedSize) ? null : parsedSize
+        };
+      }
+    }
+    resumeLastJob(requestedLine, adoptIdentity, override);
+  });
+
+  // Manual resume (index-v21, v2.0.4): no recorded stop — the operator
+  // confirmed the loaded file and chose the pickup line in the manual
+  // dialog. data.lineNumber is the pickup (the dialog already applied
+  // the 10-line overlap), exactly like the guided resume.
+  socket.on('resumeManualJob', function(data) {
+    var manualLine = null;
+    if (data && typeof data === 'object' && data.lineNumber !== undefined && data.lineNumber !== null && data.lineNumber !== '') {
+      var parsedManualLine = parseInt(data.lineNumber, 10);
+      if (!isNaN(parsedManualLine)) {
+        manualLine = parsedManualLine;
+      }
+    }
+    resumeManualJob(manualLine);
+  });
+
+  // Stopping point (index-v20, v2.0.2): the Resume dialog asks where
+  // the tool was at a given line of the banked queue.
+  socket.on('resumePointAtLine', function(data) {
+    var result;
+    try {
+      if (!resumeEngine) {
+        result = { error: 'resume engine unavailable' };
+      } else {
+        var pointLines = (data && data.source === 'manual') ? manualResumeLines() : resumeLoadQueueLinesCached();
+        if (!pointLines) {
+          result = { error: 'manual resume file not prepared' };
+        } else {
+          result = resumePointAtLine(pointLines, data && data.line);
+        }
+      }
+    } catch (pointErr) {
+      result = { error: resumeFriendlyReadError(pointErr) };
+    }
+    socket.emit('resumePointResult', result);
+  });
+
+  // Reverse lookup (index-v20, v2.0.2): the operator moved the
+  // carriage to where the cut visibly stopped; data is the live work
+  // position in mm. Answer with the line(s) whose endpoint matches.
+  socket.on('resumeFindLine', function(data) {
+    var result;
+    try {
+      if (!resumeEngine) {
+        result = { candidates: [], total: 0, error: 'resume engine unavailable' };
+      } else if (!data || typeof data.x !== 'number' || typeof data.y !== 'number') {
+        result = { candidates: [], total: 0, error: 'no position given' };
+      } else {
+        var findLines = (data && data.source === 'manual') ? manualResumeLines() : resumeLoadQueueLinesCached();
+        if (!findLines) {
+          result = { candidates: [], total: 0, error: 'manual resume file not prepared' };
+        } else {
+          result = resumeFindLines(findLines, data);
+        }
+      }
+    } catch (findErr) {
+      result = { candidates: [], total: 0, error: resumeFriendlyReadError(findErr) };
+    }
+    socket.emit('resumeFindLineResult', result);
+  });
+
+  // Per-file banks (index-v16): the frontend emits this when a loaded file
+  // has a bank on the shelf; the bank is promoted to the active bank so
+  // the standard Resume flow offers it.
+  socket.on('resumeSelectBank', function(data) {
+    if (data && typeof data === 'object' && data.fileName) {
+      var selSize = parseInt(data.fileSize, 10);
+      resumePromoteBank(resumeBankKey(String(data.fileName), isNaN(selSize) ? null : selSize));
+    }
+  });
+
+  // Per-file banks (index-v17): the Resume dialog's "This bank belongs
+  // to:" control emits this so a legacy bank with no file identity can
+  // be assigned one without resuming it first.
+  socket.on('resumeAssignBank', function(data) {
+    if (data && typeof data === 'object' && data.fileName) {
+      var assignSize = parseInt(data.fileSize, 10);
+      resumeAssignBankIdentity(String(data.fileName), isNaN(assignSize) ? null : assignSize);
+    }
+  });
+
   socket.on('forceQueue', function(data) {
     send1Q();
   });
@@ -1763,6 +4080,64 @@ io.on("connection", function(socket) {
     console.log(sentBuffer);
   })
 
+  // SBL GUARD (index-v9, compat only since index-v16): the frontend used
+  // to ask before loading a different file over a banked interrupted job
+  // and emit this on a confirmed discard. Per-file banks replaced that
+  // prompt with automatic shelving, so nothing emits this anymore; the
+  // handler is kept so an older cached page cannot error against it.
+  socket.on('resumeDiscardBank', function() {
+    // Keep an in-flight async state write from resurrecting the bank.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    resumeLastBankedPointer = -1;
+    try {
+      // Restart Redesign (index-v18): backups go too, or the boot
+      // recovery would resurrect the discarded bank next launch.
+      resumeRemoveWithBackups(resumeStateFile);
+      resumeRemoveWithBackups(resumeQueueFile);
+    } catch (discardErr) {
+      debug_log('E-Stop Job Resume: bank discard failed: ' + discardErr.message);
+    }
+    resumeJobMeta = null;
+    status.comms.resumeAvailable = false;
+    status.comms.resumeFileName = null;
+    resumePublishRecovery();
+    debug_log('E-Stop Job Resume: bank discarded by user (new file loaded)');
+  });
+
+  // Restart Redesign (index-v18): the startup recovery prompt's
+  // Discard for a SHELVED bank (the active bank uses resumeDiscardBank).
+  socket.on('resumeDiscardBankByKey', function(data) {
+    if (data && typeof data === 'object' && data.fileKey) {
+      resumeRemoveBank(String(data.fileKey));
+      resumePublishRecovery();
+      debug_log('E-Stop Job Resume: shelved bank discarded by user (key ' + String(data.fileKey) + ')');
+    }
+  });
+
+  // Job log (Dennis, Dec 9 2026): at completion the program asks "Do
+  // you wish to save this for future reference?" — Yes lands here and
+  // pins the job's finished entry (with its total elapsed time) in
+  // job-log.json.
+  socket.on('jobLogSaveReference', function(data) {
+    try {
+      var entries = JSON.parse(fs.readFileSync(resumeJobLogFile, 'utf8'));
+      if (Array.isArray(entries)) {
+        for (var li = entries.length - 1; li >= 0; li--) {
+          if (entries[li].event === 'finished' && (!data || !data.fileName || entries[li].fileName === String(data.fileName).replace(/(\s\(resumed\))+$/, '') || entries[li].fileName === String(data.fileName || ''))) {
+            entries[li].saved = true;
+            entries[li].savedAt = new Date().toISOString();
+            break;
+          }
+        }
+        resumeWriteFileAtomic(resumeJobLogFile, JSON.stringify(entries, null, 1), true);
+        debug_log('Job log: reference saved for ' + ((data && data.fileName) || 'finished job'));
+      }
+    } catch (jobLogSaveErr) {
+      debug_log('Job log: save-reference failed: ' + jobLogSaveErr.message);
+    }
+  });
+
   socket.on('runCommand', function(data) {
     debug_log('Run Command (' + data.replace('\n', '|') + ')');
     if (status.comms.connectionStatus > 0) {
@@ -1771,6 +4146,15 @@ io.on("connection", function(socket) {
         for (var i = 0; i < data.length; i++) {
           var line = data[i].split(';'); // Remove everything after ; = comment
           var tosend = line[0].trim();
+          // SBL SHIELD (index-v8): never queue a malformed command. A NaN or
+          // undefined token (e.g. "$J=... FNaN" from a poisoned jog rate, or a
+          // bare "undefined" from a widget with missing state) makes Grbl
+          // throw error:2 and can lock the session into alarm-clearing loops.
+          // Drop the line and say so in the log instead.
+          if (tosend.length > 0 && /(^|[^A-Za-z])NaN([^A-Za-z]|$)|(^|[^A-Za-z])undefined([^A-Za-z]|$)/.test(tosend)) {
+            debug_log('BLOCKED malformed command (not sent): ' + tosend);
+            tosend = '';
+          }
           if (tosend.length > 0) {
             addQToEnd(tosend);
           }
@@ -2164,6 +4548,7 @@ io.on("connection", function(socket) {
           io.sockets.emit('data', output);
           break;
         case 2:
+          resumeCaptureFinal(); // E-Stop Job Resume: bank the executed line count before the queue is dumped
           debug_log('Emptying Queue');
           status.comms.queue = 0
           queuePointer = 0;
@@ -2249,11 +4634,11 @@ function readFile(filePath) {
           }
           if (data) {
             if (filePath.endsWith('.obc')) { // OpenBuildsCAM Workspace
+              // v3.1.1 (Dennis, Dec 12 2026): the workspace is still
+              // accepted, but uploading one no longer launches the
+              // OpenBuilds web CAM in the browser -- the outbound
+              // OpenBuilds links were removed from the program.
               uploadedworkspace = data;
-              const {
-                shell
-              } = require('electron')
-              shell.openExternal('https://cam.openbuilds.com')
             } else { // GCODE
               var payload = {
                 gcode: data,
@@ -2305,8 +4690,40 @@ function runJob(object) {
   //   data: "",
   // }
 
-  jobStartTime = false;
   var data = object.data
+
+  // Duplicate-Job Guard (index-v19): checked BEFORE any state is
+  // mutated, so a refused submission leaves the active job completely
+  // untouched. Non-job submissions (macros, wizards) keep stock
+  // behavior and are not guarded.
+  if (object.isJob && typeof data === 'string') {
+    var dedup = jobContentSelfDuplicate(data);
+    if (dedup.doubled) {
+      var dedupMsg = 'WARNING: the submitted G-code ("' + (object.fileName || 'job') + '") contains the same content twice back-to-back - only ONE copy will be run.';
+      debug_log('[Duplicate-Job Guard] ' + dedupMsg);
+      resumeEmitInfo(dedupMsg);
+      data = dedup.data;
+      object.data = data;
+    }
+    var guardFp = jobContentFingerprint(data);
+    var guardRec = jobGuardCurrent();
+    var guardDecision = jobRunGuardDecision({
+      jobActive: !!guardRec && (status.comms.connectionStatus === 3 || gcodeQueue.length > 0),
+      activeHash: guardRec ? guardRec.hash : null,
+      incomingHash: guardFp.hash
+    });
+    if (guardDecision !== 'allow') {
+      var guardMsg = (guardDecision === 'block-duplicate')
+        ? 'Duplicate job blocked: "' + (object.fileName || (guardRec && guardRec.fileName) || 'job') + '" is already loaded and running - the same file was submitted again and was NOT added to the queue a second time.'
+        : 'Job start blocked: "' + (guardRec ? guardRec.fileName : 'another job') + '" is still running/queued. Stop it before starting "' + (object.fileName || 'a new job') + '" - nothing was added to the queue.';
+      debug_log('[Duplicate-Job Guard] ' + guardMsg);
+      resumeEmitInfo(guardMsg);
+      return;
+    }
+    object._guardFingerprint = guardFp;
+  }
+
+  jobStartTime = false;
 
   if (object.isJob) {
     if (data.length < 20000) {
@@ -2336,10 +4753,17 @@ function runJob(object) {
         // Start interval for qCount messages to socket clients
         queueCounter = setInterval(function() {
           status.comms.queue = gcodeQueue.length - queuePointer
+          resumeCaptureProgress();
           if (jogWindow) {
             jogWindow.setProgressBar(queuePointer / gcodeQueue.length)
           }
         }, 500);
+        if (object.isJob) {
+          resumeCaptureStart(object);
+          if (object._guardFingerprint) {
+            jobGuardNoteStart(object._guardFingerprint, object.fileName);
+          }
+        }
         send1Q(); // send first line
         status.comms.connectionStatus = 3;
       }
@@ -2379,6 +4803,23 @@ function stopPort() {
   }
 }
 
+// SBL TWEAK (D. Schall): some controllers (e.g. an Inventables X-Controller
+// that has been used with Easel) are set to report positions in inches
+// (Grbl $13=1). CONTROL's position math assumes status reports are always in
+// millimeters, so with such a controller the DRO ends up 25.4x too small in
+// inch mode. When $13=1 is detected (see the serial data handler below, which
+// watches the $$ settings dumps CONTROL already requests on connect), the
+// incoming report values are scaled back to millimeters here so that every
+// downstream calculation stays correct.
+function scaleReportToMm(values) {
+  // Only X/Y/Z (the first three values) are linear axes. A 4th (rotary) axis
+  // reports in degrees regardless of $13 and must not be scaled.
+  for (var i = 0; i < Math.min(3, values.length); i++) {
+    values[i] = (parseFloat(values[i]) * 25.4).toString();
+  }
+  return values;
+}
+
 function parseFeedback(data) {
   //debug_log(data)
   var state = data.substring(1, data.search(/(,|\|)/));
@@ -2403,6 +4844,9 @@ function parseFeedback(data) {
     var wco;
     if (startWCO > 4) {
       wco = data.replace(">", "").substr(startWCO).split(/,|\|/, 4);
+    }
+    if (Array.isArray(wco) && status.machine.firmware.reportInches) {
+      wco = scaleReportToMm(wco);
     }
     if (Array.isArray(wco)) {
       xOffset = parseFloat(wco[0]).toFixed(config.posDecimals);
@@ -2432,6 +4876,14 @@ function parseFeedback(data) {
     if (startMPos > 5) {
       var mPosLen = data.substr(startMPos).search(/>|\|/);
       mPos = data.substr(startMPos, mPosLen).split(/,/);
+    }
+    if (status.machine.firmware.reportInches) {
+      if (Array.isArray(wPos)) {
+        wPos = scaleReportToMm(wPos);
+      }
+      if (Array.isArray(mPos)) {
+        mPos = scaleReportToMm(mPos);
+      }
     }
     // If we got a WPOS
     if (Array.isArray(wPos)) {
@@ -2520,6 +4972,10 @@ function parseFeedback(data) {
     if (Array.isArray(fs)) {
       if (fs[0]) {
         status.machine.overrides.realFeed = parseInt(fs[0]);
+        if (status.machine.firmware.reportInches) {
+          // $13=1 also reports feed in in/min; CONTROL stores it as mm/min
+          status.machine.overrides.realFeed = Math.round(status.machine.overrides.realFeed * 25.4);
+        }
       }
       if (fs[1]) {
         status.machine.overrides.realSpindle = parseInt(fs[1]);
@@ -2535,6 +4991,9 @@ function parseFeedback(data) {
     if (Array.isArray(f)) {
       if (f[0]) {
         status.machine.overrides.realFeed = parseInt(f[0]);
+        if (status.machine.firmware.reportInches) {
+          status.machine.overrides.realFeed = Math.round(status.machine.overrides.realFeed * 25.4);
+        }
       }
     }
   }
@@ -2831,6 +5290,44 @@ function BufferSpace(firmware) {
 }
 
 
+// --- Line-Number Domains + Job-End Decision (index-v23, v3.0, Dec 11 2026) BEGIN ---
+// Two Dec 11 2026 defect fixes live here:
+//  (1) ALARM STOPS BANKED AS "FINISHED": after an alarm, Clear Alarm
+//      unlocked the controller and the rest of the queue drained
+//      through Grbl errors until it was empty — and queue exhaustion
+//      was treated as completion, so the job was logged 'finished',
+//      its resume bank was CLEARED, and the UI announced
+//      [JOB COMPLETE]. resumeAlarmStopPending is set when an ALARM
+//      arrives while a job bank is active (and by Clear Alarm method
+//      2); resumeJobEndDecision is the single place the end of a job
+//      is classified.
+//  (3) LINE-NUMBER DOMAINS: a bank's executed/total counts lines of
+//      whatever queue was captured. For a fresh job that queue is the
+//      original file's lines ('file' domain); for a resumed job it is
+//      the restart plan's queue ('queue' domain) — on Dec 11 the
+//      dialog showed a queue-domain count (71,481 of 387,003) beside
+//      an original-file line (174,045) with nothing saying which was
+//      which. Banks now carry lineDomain + originFileName +
+//      originLineOffset (original line ~ queue line + offset; the
+//      offset is approximate because queue building inserts $G lines
+//      after modal commands), and the frontend labels them.
+var resumeAlarmStopPending = false;
+
+function resumeJobEndDecision(alarmPending, queueLength) {
+  if (!(queueLength > 1)) {
+    return 'failed-empty';
+  }
+  return alarmPending ? 'interrupted' : 'finished';
+}
+
+function resumeOriginalLineFor(queueLine, originLineOffset) {
+  if (typeof queueLine !== 'number' || !isFinite(queueLine) || typeof originLineOffset !== 'number' || !isFinite(originLineOffset)) {
+    return null;
+  }
+  return queueLine + originLineOffset;
+}
+// --- Line-Number Domains + Job-End Decision (index-v23, v3.0, Dec 11 2026) END ---
+
 function send1Q() {
   // console.time('send1Q');
   var gcode;
@@ -2856,15 +5353,61 @@ function send1Q() {
         break;
     }
     if (queuePointer >= gcodeQueue.length) {
-      if (gcodeQueue.length > 1) {
+      // SBL v3.0 (Dec 11 2026): the end of a job is classified in ONE
+      // place — resumeJobEndDecision. An alarm-stopped job whose queue
+      // drained after the unlock is INTERRUPTED: banked, resumable,
+      // and never announced or logged as finished.
+      var endDecision = resumeJobEndDecision(resumeAlarmStopPending, gcodeQueue.length);
+      resumeAlarmStopPending = false;
+      if (endDecision === 'interrupted') {
+        var totalElapsedMs = resumeJobMeta ? resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()) : null;
+        var data = {
+          completed: false,
+          failed: true,
+          interrupted: true,
+          jobCompletedMsg: jobCompletedMsg,
+          jobStartTime: jobStartTime,
+          jobEndTime: new Date().getTime(),
+          totalElapsedMs: totalElapsedMs
+        }
+        io.sockets.emit('jobComplete', data);
+        if (resumeJobMeta) {
+          resumeJobLog('interrupted', {
+            fileName: resumeJobMeta.fileName,
+            fileKey: resumeJobMeta.fileKey,
+            fileSize: resumeJobMeta.fileSize,
+            total: resumeJobMeta.total,
+            executed: (typeof resumeJobMeta.maxExecuted === 'number') ? resumeJobMeta.maxExecuted : resumeExecutedPointer(),
+            elapsedMs: totalElapsedMs
+          });
+        }
+        projectsNoteStepOutcome('stopped', totalElapsedMs);
+        resumeWriteState(true); // bank the stop — do NOT clear: this job is resumable
+        jobGuardNoteEnd(); // Duplicate-Job Guard (index-v19): job ended - the same file may be run again
+      } else if (endDecision === 'finished') {
+        var totalElapsedMs = resumeJobMeta ? resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()) : null;
         var data = {
           completed: true,
           failed: false,
           jobCompletedMsg: jobCompletedMsg,
           jobStartTime: jobStartTime,
-          jobEndTime: new Date().getTime()
+          jobEndTime: new Date().getTime(),
+          totalElapsedMs: totalElapsedMs
         }
         io.sockets.emit('jobComplete', data);
+        if (resumeJobMeta) {
+          resumeJobLog('finished', {
+            fileName: resumeJobMeta.fileName,
+            fileKey: resumeJobMeta.fileKey,
+            fileSize: resumeJobMeta.fileSize,
+            total: resumeJobMeta.total,
+            executed: resumeJobMeta.total,
+            elapsedMs: totalElapsedMs
+          });
+        }
+        projectsNoteStepOutcome('finished', totalElapsedMs);
+        resumeCaptureClear(); // E-Stop Job Resume: job finished — nothing left to resume
+        jobGuardNoteEnd(); // Duplicate-Job Guard (index-v19): job done - the same file may be run again as a fresh job
       } else {
         var data = {
           completed: true,
@@ -2988,11 +5531,11 @@ if (isElectron()) {
     })
     // Create myWindow, load the rest of the app, etc...
     electronApp.on('ready', () => {
-      if (process.platform == 'win32') {
-        // Don't show window - sit in Tray
-      } else {
-        showJogWindow() // Macos and Linux - launch GUI
-      }
+      // SBL (index-v14): show the GUI on every platform at launch.
+      // Upstream sat in the tray on Windows ("Don't show window - sit
+      // in Tray"), which Dennis experienced as "starts minimized"; a
+      // v10-era fix for this was clobbered by later version builds.
+      showJogWindow()
     })
   }
 
@@ -3101,7 +5644,7 @@ if (isElectron()) {
             showJogWindow()
           }
         }, {
-          label: 'Quit OpenBuilds CONTROL (Disables all integration until started again)',
+          label: 'Quit SBL Control (Disables all integration until started again)',
           click() {
             if (appIcon) {
               appIcon.destroy();
@@ -3131,14 +5674,14 @@ if (isElectron()) {
         if (appIcon) {
           appIcon.displayBalloon({
             icon: nativeImage.createFromPath(iconPath),
-            title: "OpenBuilds CONTROL Started",
+            title: "SBL Control Started",
             // content: "OpenBuilds CONTROL has started successfully: Active on " + ip.address() + ":" + config.webPort
-            content: "OpenBuilds CONTROL has started successfully"
+            content: "SBL Control has started successfully"
           })
         }
       } else {
         const dockMenu = Menu.buildFromTemplate([{
-          label: 'Quit OpenBuilds CONTROL (Disables all integration until started again)',
+          label: 'Quit SBL Control (Disables all integration until started again)',
           click() {
             // appIcon.destroy();
             electronApp.exit(0);
@@ -3165,8 +5708,13 @@ if (isElectron()) {
         frame: false,
         autoHideMenuBar: true,
         //icon: '/app/favicon.png',
+        // v3.1.1 (Dennis, Dec 12 2026): the window icon is the SBL
+        // logo. app/favicon.png never existed in the deployed app,
+        // so the image came back empty and the taskbar fell back to
+        // the executable's OpenBuilds icon whenever the program was
+        // minimized -- the exact complaint this fixes.
         icon: nativeImage.createFromPath(
-          path.join(__dirname, "/app/favicon.png")
+          path.join(__dirname, "/app/img/sbl-logo.jpg")
         ),
         webgl: true,
         experimentalFeatures: true,
@@ -3175,7 +5723,13 @@ if (isElectron()) {
         backgroundColor: "#fff",
         webPreferences: {
           nodeIntegration: true,
-          contextIsolation: false
+          contextIsolation: false,
+          // v3.1.2 (Dennis, Dec 12 2026): the splash intro plays a
+          // synthesized lightning crack (main-v18) the moment the
+          // splash appears -- before any user gesture exists that
+          // Chromium's autoplay policy could count. This policy is
+          // what lets the sound fire with the splash.
+          autoplayPolicy: 'no-user-gesture-required'
         }
       });
 
@@ -3186,9 +5740,22 @@ if (isElectron()) {
       //jogWindow.webContents.openDevTools()
 
       jogWindow.on('close', function(event) {
+        // SBL (v3.1.12, Dec 12 2026): a window close QUITS
+        // (Dennis, 20:50 EST -- see the minimisetotray note
+        // above). Stock CONTROL intercepted the close and
+        // hid the window to the system tray, so the program
+        // looked closed while it kept running -- the
+        // recurring "pretty sure I closed it" uncertainty
+        // on deploy nights. Now the close is held
+        // (preventDefault) and the ordinary quit runs
+        // instead: before-quit sets forceQuit, this window
+        // then closes for real, and will-quit destroys the
+        // tray icon as the process exits. The tray itself
+        // is unchanged while the app runs -- its Open GUI /
+        // Quit menu work exactly as before.
         if (!forceQuit) {
-          jogWindow.hide();
-          return false;
+          event.preventDefault();
+          electronApp.quit();
         }
       });
 
@@ -3199,8 +5766,19 @@ if (isElectron()) {
         // when you should delete the corresponding element.
         jogWindow = null;
       });
+      // SBL v3.1 (Dennis, Dec 12 2026): minimizing the main window
+      // pops the Mini DRO up automatically, so position and job
+      // progress stay visible in a corner while the big window is out
+      // of the way. Restoring the main window leaves the Mini DRO
+      // exactly as it is.
+      jogWindow.on('minimize', function() {
+        showMiniDroWindow();
+      });
+
       jogWindow.once('ready-to-show', () => {
         showJogWindow()
+        // SBL (index-v14): Dennis runs the app maximized.
+        jogWindow.maximize()
       })
     }
 
@@ -3265,6 +5843,7 @@ if (isElectron()) {
 function stop(data) {
   //data = { stop: false, jog: false, abort: true}
   if (status.comms.connectionStatus > 0) {
+    resumeCaptureFinal(); // E-Stop Job Resume: bank the executed line count before the queue is dumped
     status.comms.paused = true;
     debug_log('STOP');
     switch (status.machine.firmware.type) {

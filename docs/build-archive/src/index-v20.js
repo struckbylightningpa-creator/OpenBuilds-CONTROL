@@ -1,0 +1,5750 @@
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = '1';
+
+process.on('uncaughtException', function(err) {
+  //showErrorDialog(err, attempts = 2) // make two attempts to show an uncaughtException in a dialog
+  if (DEBUG) {
+    debug_log(err)
+  } else {
+    console.log(err);
+  }
+})
+
+function showErrorDialog(err, attempts) {
+  console.error('Attempting to show an error dialog.')
+  if (!attempts) return;
+  try {
+    let options = {
+      type: 'error',
+      buttons: ['OK'],
+      title: 'Error',
+      message: `An error occured.`,
+      detail: `${err.message}\r\r\rIf you feel this shouldn't be happening, please report it at:\r\rhttps://github.com/OpenBuilds/OpenBuilds-CONTROL/issues`,
+    };
+    let window = BrowserWindow.getFocusedWindow()
+    dialog.showMessageBoxSync(window, options)
+  } catch (e) {
+    console.error(`An error occurred trying show an error, ho-boy. ${e}. We'll try again ${attempts} more time(s).`)
+    setTimeout(() => {
+      showErrorDialog(err, --attempts)
+    }, millisecondDelay = 2000);
+  }
+}
+
+// To see console.log output run with `DEBUGCONTROL=true electron .` or set environment variable for DEBUGCONTROL=true
+// debug_log debug overhead
+DEBUG = false;
+if (process.env.DEBUGCONTROL) {
+  DEBUG = true;
+  console.log("Console Debugging Enabled")
+}
+
+function debug_log() {
+  if (DEBUG) {
+    console.log.apply(this, arguments);
+  }
+} // end Debug Logger
+
+debug_log("Starting OpenBuilds CONTROL v" + require('./package').version)
+
+var config = {};
+config.webPorts = [3000, 3020, 3200, 3220]
+config.webPortIdx = 0;
+config.nextWebPort = function() {
+  config.webPort = config.webPorts[config.webPortIdx]
+  config.webPortIdx++
+  if (config.webPortIdx == config.webPorts.length) {
+    throw new Error(`No ports were available to start the http server.\r\rWe tried ports ${config.webPorts.join(",")}.`);
+  }
+  return config.webPort;
+}
+config.webPort = process.env.WEB_PORT || config.nextWebPort();
+config.posDecimals = process.env.DRO_DECIMALS || 3;
+config.grblWaitTime = 0.5;
+
+
+var express = require("express");
+var app = express();
+var http = require("http").Server(app);
+var https = require('https');
+
+//var ioServer = require('socket.io');
+const {
+  Server: ioServer
+} = require('socket.io');
+
+var io = new ioServer();
+
+var fs = require('fs');
+var path = require("path");
+const join = require('path').join;
+const {
+  mkdirp
+} = require('mkdirp')
+
+
+//const drivelist = require('drivelist'); // removed in 1.0.350 due to Drivelist stability issues
+
+// FluidNC test
+var fluidncConfig = "";
+// FluidNC end test
+
+app.use(express.static(path.join(__dirname, "app")));
+//app.use(express.limit('200M'));
+
+app.use(function setCommonHeaders(req, res, next) {
+  res.set("Access-Control-Allow-Private-Network", "true");
+  next();
+});
+
+app.all('/*', function(req, res, next) {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "X-Requested-With");
+  res.header("Access-Control-Allow-Private-Network", "true");
+  next();
+});
+
+
+// Interface firmware flash
+app.post('/uploadCustomFirmware', (req, res) => {
+  // 'firmwareBin' is the name of our file input field in the HTML form
+  let upload = multer({
+    storage: storage
+  }).single('firmwareBin');
+
+  upload(req, res, function(err) {
+    // req.file contains information of uploaded file
+    // req.body contains information of text fields, if there were any
+
+    if (err instanceof multer.MulterError) {
+      return res.send(err);
+    } else if (err) {
+      return res.send(err);
+    }
+
+    // Display uploaded image for user validation
+    firmwareImagePath = req.file.path;
+    res.send(req.file.path);
+  });
+});
+// end Interface Firmware flash
+
+
+//Note when renewing Convert zerossl cert first `openssl.exe rsa -in domain-key.key -out domain-key.key`
+// fix error:    App threw an error during load
+//               Error: error:06000066:public key routines:OPENSSL_internal:DECODE_ERROR
+
+var httpsOptions = {
+  key: fs.readFileSync(path.join(__dirname, 'privkey1.pem')),
+  cert: fs.readFileSync(path.join(__dirname, 'fullchain1.pem'))
+};
+
+const httpsserver = https.createServer(httpsOptions, app).listen(3001, function() {
+  debug_log('https: listening on:' + ip.address() + ":3001");
+});
+
+const httpserver = http.listen(config.webPort, '0.0.0.0', httpServerSuccess).on('error', httpServerError);
+
+function httpServerSuccess() {
+  debug_log('http:  listening on:' + ip.address() + ":" + config.webPort);
+  if (jogWindow) {
+    jogWindow.loadURL(`http://localhost:${config.webPort}/`);
+  }
+}
+
+function httpServerError(error) {
+  // If unable to start (port in use) - try next port in array from config.nextWebPort()
+  console.error(error.message);
+  httpserver.listen(config.nextWebPort());
+}
+
+io.attach(httpserver);
+io.attach(httpsserver);
+
+const grblStrings = require("./grblStrings.js");
+
+// Serial
+const {
+  SerialPort
+} = require('serialport')
+const {
+  ReadlineParser
+} = require('@serialport/parser-readline')
+
+
+
+// telnet
+const net = require('net');
+var ip = require("ip");
+const Evilscan = require('evilscan');
+
+var md5 = require('md5');
+var crypto = require('crypto'); // Duplicate-Job Guard (index-v19): SHA-256 content fingerprints
+var _ = require('lodash');
+var formidable = require('formidable')
+var lastsentuploadprogress = 0;
+
+// Electron app
+const electron = require('electron');
+const electronApp = electron.app;
+
+electronApp.setAppUserModelId("openbuilds.control")
+
+const {
+  dialog
+} = require('electron')
+// Software-GL (SBL, Dec 7 2026; default-on in this build, Dec 8 2026):
+// on machines whose GPU / driver cannot give Chromium a WebGL context
+// at all (ancient cards on legacy drivers - the 3D viewer then errors
+// 'WebGL not supported'), routing rendering through ANGLE + SwiftShader
+// (CPU software rendering) makes WebGL work. Probed on Dennis's shop PC
+// Dec 8 2026: GeForce 210 gives NO WebGL context with the stock GPU
+// switches, and a full SwiftShader context with these. This used to be
+// opt-in via CONTROL_SOFTWARE_GL=1, but that variable did not reliably
+// reach the launched process (the Dec 8 launch ran without it, WebGL
+// failed, and upstream code hid the Viewer tab). This test build is
+// specific to that PC, so software GL is now the default; setting
+// CONTROL_SOFTWARE_GL=0 explicitly opts back into the stock switches.
+if (process.env.CONTROL_SOFTWARE_GL != '0') {
+  electronApp.commandLine.appendSwitch('ignore-gpu-blacklist')
+  electronApp.commandLine.appendSwitch('use-angle', 'swiftshader')
+  electronApp.commandLine.appendSwitch('disable-gpu-sandbox')
+} else {
+  electronApp.commandLine.appendSwitch('ignore-gpu-blacklist')
+  electronApp.commandLine.appendSwitch('enable-gpu-rasterization')
+  electronApp.commandLine.appendSwitch('enable-zero-copy')
+}
+
+// SBL (index-v15): no-GPU-process variant, built for Dennis's A/B test
+// Dec 8 2026. Paired CPU samples on the same carve: minimized (smooth)
+// GPU process 0% / total 15-28%; maximized (stuttering) GPU process
+// 169% / total 99% - Chromium's GPU process software-rasterizes the
+// whole window on this blocklisted GeForce 210 and starves the G-code
+// streamer's timing. Disabling hardware acceleration removes the GPU
+// process entirely; compositing folds into the renderer. The GL switch
+// block above is inert in this mode. Known trade-off: WebGL (the 3D
+// viewer) is expected to be unavailable in this variant.
+electronApp.disableHardwareAcceleration()
+
+if (isElectron()) {
+  debug_log("Local User Data: " + electronApp.getPath('userData'))
+}
+
+const BrowserWindow = electron.BrowserWindow;
+const Tray = electron.Tray;
+const nativeImage = require('electron').nativeImage
+const Menu = require('electron').Menu
+var forceQuit
+
+var appIcon = null,
+  jogWindow = null,
+  mainWindow = null
+var autoUpdater
+
+
+var updateIsDownloading = false;
+if (isElectron()) {
+  autoUpdater = require("electron-updater").autoUpdater
+  var availversion = '0.0.0'
+
+  autoUpdater.on('checking-for-update', () => {
+    var string = 'Starting update... Please wait';
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+  })
+  autoUpdater.on('update-available', (ev, info) => {
+    updateIsDownloading = true;
+    var string = "Starting Download: v" + ev.version;
+    availversion = ev.version
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+    debug_log(JSON.stringify(ev))
+  })
+  autoUpdater.on('update-not-available', (ev, info) => {
+    var string = 'Update not available. Installed version: ' + require('./package').version + " / Available version: " + ev.version + ".\n";
+    if (require('./package').version === ev.version) {
+      string += "You are already running the latest version!"
+    }
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+    debug_log(JSON.stringify(ev))
+  })
+  autoUpdater.on('error', (ev, err) => {
+    if (err) {
+      var string = 'Error in auto-updater: \n' + err.split('SyntaxError')[0];
+    } else {
+      var string = 'Error in auto-updater';
+    }
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+  })
+  autoUpdater.on('download-progress', (ev, progressObj) => {
+    updateIsDownloading = true;
+    var string = 'Download update ... ' + ev.percent.toFixed(1) + '%';
+    debug_log(string)
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+    io.sockets.emit('updateprogress', ev.percent.toFixed(0));
+  })
+
+  autoUpdater.on('update-downloaded', (info) => {
+    var string = "New update ready";
+    var output = {
+      'command': 'autoupdate',
+      'response': string
+    }
+    io.sockets.emit('updatedata', output);
+    io.sockets.emit('updateready', availversion);
+    // repeat every minute
+    setTimeout(function() {
+      io.sockets.emit('updateready', availversion);
+    }, 1000 * 60 * 60 * 8) // 8hrs before alerting again if it was snoozed
+    updateIsDownloading = false;
+  });
+} else {
+  debug_log("Running outside Electron: Disabled AutoUpdater")
+}
+
+if (isElectron()) {
+  var uploadsDir = electronApp.getPath('userData') + '/upload/';
+} else {
+  var uploadsDir = process.env.APPDATA || (process.platform == 'darwin' ? process.env.HOME + 'Library/Preferences' : '/var/local')
+}
+
+// ---------------------------------------------------------------------------
+// E-Stop Job Resume — contributed by Dennis Schall (Struck by Lightning
+// Designs), https://github.com/struckbylightningpa-creator
+// While a job runs, the queued G-code and the count of CONFIRMED EXECUTED
+// lines (sent minus still buffered in Grbl) are banked to disk. An e-stop,
+// a crash, or a power cut can no longer take the job with it: afterwards
+// the operator homes the machine, re-zeros (e.g. a fresh bit), and resumes
+// from the last safe retract with the modal state rebuilt. Re-entry moves
+// X, then Y, then Z — axis by axis, never a diagonal sweep.
+// ---------------------------------------------------------------------------
+var resumeEngine = null;
+try {
+  resumeEngine = require('./resume-engine.js');
+} catch (resumeEngineErr) {
+  debug_log('E-Stop Job Resume engine unavailable: ' + resumeEngineErr.message);
+}
+var resumeStateDir = isElectron() ? electronApp.getPath('userData') : (process.env.APPDATA || process.env.HOME || '/tmp');
+var resumeStateFile = path.join(resumeStateDir, 'job-resume-state.json');
+var resumeQueueFile = path.join(resumeStateDir, 'job-resume-queue.txt');
+var resumeJobMeta = null; // {fileName, total, startedAt} for the job being captured
+var resumeRestored = false;
+
+// --- Per-file resume banks / suspended-job library (index-v16, Dec 8 2026)
+// Dennis's scenario: carve file A, stop it, carve file B, come back to A
+// and resume exactly where A left off. Until now the bank held ONE job:
+// starting another job overwrote it, and the frontend had to prompt to
+// discard it. Now the bank being replaced is automatically SHELVED into a
+// per-file store (metadata in job-resume-banks.json, one queue file per
+// bank next to it) and promoted back to the active bank when its file is
+// loaded again. The active bank files above stay the single live bank, so
+// every existing mechanism (async coalesced writes, generation discipline,
+// resumeLastJob reading those files) is untouched.
+// Bank key: file name + file size when the size is known (Dennis names
+// many carves identically, e.g. "3D roughing", and the stored G-code line
+// content makes the resume itself safe; the size keeps same-named exports
+// apart). Name-only fallback when no size ever reached the backend.
+var resumeBanksFile = path.join(resumeStateDir, 'job-resume-banks.json');
+var resumeJobLogFile = path.join(resumeStateDir, 'job-log.json');
+
+function resumeBankKey(fileName, fileSize) {
+  var sizePart = (typeof fileSize === 'number' && isFinite(fileSize) && fileSize > 0) ? String(Math.floor(fileSize)) : 'nosize';
+  return (fileName || 'job') + '|' + sizePart;
+}
+
+function resumeBankQueueFile(key) {
+  return path.join(resumeStateDir, 'job-resume-queue-' + md5(key).substring(0, 12) + '.txt');
+}
+
+function resumeLoadBanks() {
+  try {
+    if (fs.existsSync(resumeBanksFile)) {
+      var parsed = JSON.parse(fs.readFileSync(resumeBanksFile, 'utf8'));
+      if (parsed && parsed.banks && typeof parsed.banks === 'object') {
+        return parsed;
+      }
+    }
+  } catch (resumeBanksReadErr) {
+    debug_log('E-Stop Job Resume: banks store read failed: ' + resumeBanksReadErr.message);
+  }
+  return {
+    version: 1,
+    banks: {}
+  };
+}
+
+function resumeSaveBanks(store) {
+  resumeWriteFileAtomic(resumeBanksFile, JSON.stringify(store), true);
+  resumePublishBanks(store);
+  resumePublishRecovery();
+}
+
+// Mirror the shelved banks into the broadcast status so the frontend can
+// recognise a returning file and offer its resume point.
+function resumePublishBanks(store) {
+  store = store || resumeLoadBanks();
+  var list = [];
+  for (var key in store.banks) {
+    if (Object.prototype.hasOwnProperty.call(store.banks, key)) {
+      var b = store.banks[key];
+      list.push({
+        fileName: b.fileName,
+        fileKey: b.fileKey,
+        fileSize: (typeof b.fileSize === 'number') ? b.fileSize : null,
+        executed: b.executedPointer,
+        total: b.total,
+        bankedAt: b.updatedAt
+      });
+    }
+  }
+  list.sort(function(a, b2) {
+    return (b2.bankedAt || 0) - (a.bankedAt || 0);
+  });
+  status.comms.resumeBanks = list;
+}
+
+function resumeBankIsUnfinished(state) {
+  return !!(state && !state.finished && typeof state.executedPointer === 'number' && state.executedPointer > 0 && state.executedPointer < state.total);
+}
+
+// File the current on-disk active bank into the per-file store (unless it
+// already belongs to exceptKey, e.g. the job that is about to start).
+// Returns the shelved state, or null when there was nothing worth keeping.
+function resumeShelveActiveBank(exceptKey) {
+  try {
+    if (!fs.existsSync(resumeStateFile) || !fs.existsSync(resumeQueueFile)) {
+      return null;
+    }
+    var state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    if (!resumeBankIsUnfinished(state)) {
+      return null;
+    }
+    var key = state.fileKey || resumeBankKey(state.fileName, state.fileSize);
+    if (key === exceptKey) {
+      return null;
+    }
+    var store = resumeLoadBanks();
+    fs.copyFileSync(resumeQueueFile, resumeBankQueueFile(key));
+    resumeFsyncFile(resumeBankQueueFile(key));
+    store.banks[key] = {
+      // Display name without the " (resumed)" suffix(es) the active bank
+      // accumulates; identity is the key, which is left untouched.
+      fileName: String(state.fileName || 'job').replace(/(\s\(resumed\))+$/, ''),
+      fileKey: key,
+      fileSize: (typeof state.fileSize === 'number') ? state.fileSize : null,
+      total: state.total,
+      sentPointer: state.sentPointer,
+      executedPointer: state.executedPointer,
+      startedAt: state.startedAt,
+      updatedAt: state.updatedAt || new Date().getTime()
+    };
+    resumeSaveBanks(store);
+    debug_log('E-Stop Job Resume: bank for ' + state.fileName + ' shelved at line ' + state.executedPointer + ' of ' + state.total);
+    return state;
+  } catch (resumeShelveErr) {
+    debug_log('E-Stop Job Resume: shelve failed: ' + resumeShelveErr.message);
+    return null;
+  }
+}
+
+function resumeRemoveBank(key) {
+  if (!key) {
+    return;
+  }
+  try {
+    var store = resumeLoadBanks();
+    if (store.banks[key]) {
+      delete store.banks[key];
+      resumeSaveBanks(store);
+    }
+    resumeRemoveWithBackups(resumeBankQueueFile(key));
+  } catch (resumeRemoveErr) {
+    debug_log('E-Stop Job Resume: bank removal failed: ' + resumeRemoveErr.message);
+  }
+}
+
+function resumeExecutedPointer() {
+  var n = queuePointer - sentBuffer.length;
+  return n > 0 ? n : 0;
+}
+
+
+// Atomic file write for the resume bank (hardened Dec 7 2026, Dennis's
+// power-outage scenario): write the full contents to a temp file in the
+// same folder, then rename it over the real file. A power cut can leave
+// the old file or the new file, never a torn half of each -- the rename
+// is a single filesystem operation. Sync writes use their own temp name
+// ('.stmp') so they can never collide with an async state write that is
+// in flight on the '.tmp' path.
+function resumeWriteFileAtomic(file, data, syncWrite) {
+  var tmpFile = file + (syncWrite ? '.stmp' : '.tmp');
+  if (syncWrite) {
+    // Restart Redesign (index-v18): sync writes of resume records go
+    // through the durable path below (backup rotation + fsync +
+    // rename), so a crash can no longer zero a bank file.
+    resumeWriteFileDurable(file, data, /\.json$/.test(file));
+  } else {
+    fs.writeFile(tmpFile, data, function(writeErr) {
+      if (writeErr) {
+        return;
+      }
+      fs.rename(tmpFile, file, function() {});
+    });
+  }
+}
+
+// --- Restart Redesign (index-v18, Dec 9 2026) BEGIN -------------------
+// Dennis's design, confirmed live Dec 9 2026 after the resume-after-
+// reboot flow failed twice in one day: "The program should ask, and
+// the program should remember." Machinery in this block:
+//   * Durable records: every bank write goes temp-file -> fsync ->
+//     rename -> directory fsync, with 3 rotating backups (.rbak1
+//     newest ... .rbak3) per file, so a crash mid-write can no longer
+//     leave a zeroed or torn bank behind (Dec 9: a green-screen crash
+//     zeroed job-resume-state.json and the death line was lost).
+//   * Boot recovery: at startup each primary record is validated
+//     (exists, parses, not all zero bytes); an invalid primary is
+//     restored from the newest valid backup, the restore is logged,
+//     and the fact is published so the recovery prompt can mention it.
+//   * Recovery decision: resumeRecoveryCandidate() picks the job the
+//     startup prompt offers (active bank first, else the newest
+//     unfinished shelved bank whose queue file is still on disk).
+//   * Pickup math: resumeComputeStopPointer() is the single place the
+//     stop pointer is decided; the operator override (an explicit
+//     opt-in in the dialog) is the only way past the recorded stop.
+// This block is extracted and exercised by harness-v2.js — keep its
+// dependencies to fs, path, debug_log, status and the resume path
+// globals declared above it.
+var resumeRecoveredNote = null;
+
+function resumeBackupPaths(file) {
+  return [file + '.rbak1', file + '.rbak2', file + '.rbak3'];
+}
+
+function resumeFileLooksValid(file, isJson) {
+  try {
+    if (!fs.existsSync(file)) {
+      return false;
+    }
+    var size = fs.statSync(file).size;
+    if (size === 0) {
+      return false;
+    }
+    var fd = fs.openSync(file, 'r');
+    var probeLen = Math.min(size, 8192);
+    var probe = Buffer.alloc(probeLen);
+    fs.readSync(fd, probe, 0, probeLen, 0);
+    fs.closeSync(fd);
+    var anyNonZero = false;
+    for (var i = 0; i < probeLen; i++) {
+      if (probe[i] !== 0) {
+        anyNonZero = true;
+        break;
+      }
+    }
+    if (!anyNonZero) {
+      return false;
+    }
+    if (isJson) {
+      JSON.parse(fs.readFileSync(file, 'utf8'));
+    }
+    return true;
+  } catch (resumeValidErr) {
+    return false;
+  }
+}
+
+function resumeFsyncFile(file) {
+  try {
+    var fd = fs.openSync(file, 'r');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (resumeFsyncErr) {}
+}
+
+function resumeFsyncDirOf(file) {
+  try {
+    var fd = fs.openSync(path.dirname(file), 'r');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (resumeDirSyncErr) {}
+}
+
+// Shift the backup chain for a file and snapshot the CURRENT primary
+// into .rbak1. Runs before the primary is replaced, so the chain always
+// holds the last three known contents. Only a valid primary is
+// snapshotted — a corrupt primary must never push corruption into the
+// chain over a good backup.
+function resumeRotateBackups(file, isJson) {
+  try {
+    var chain = resumeBackupPaths(file);
+    if (fs.existsSync(chain[2])) {
+      fs.unlinkSync(chain[2]);
+    }
+    if (fs.existsSync(chain[1])) {
+      fs.renameSync(chain[1], chain[2]);
+    }
+    if (fs.existsSync(chain[0])) {
+      fs.renameSync(chain[0], chain[1]);
+    }
+    if (resumeFileLooksValid(file, isJson)) {
+      fs.copyFileSync(file, chain[0]);
+      resumeFsyncFile(chain[0]);
+    }
+  } catch (resumeRotateErr) {
+    debug_log('[Resume] backup rotation failed for ' + file + ': ' + resumeRotateErr.message);
+  }
+}
+
+// The durable write path for every resume record (index-v18): snapshot
+// the old primary into the backup chain, write the new contents to a
+// temp file, fsync the temp file, rename it over the primary, fsync
+// the directory. A power cut or OS crash can now leave the old primary,
+// the new primary, or a stray temp file — never a zeroed primary with
+// no way back.
+function resumeWriteFileDurable(file, data, isJson) {
+  resumeRotateBackups(file, isJson);
+  var tmpFile = file + '.stmp';
+  var fd = fs.openSync(tmpFile, 'w');
+  try {
+    fs.writeSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpFile, file);
+  resumeFsyncDirOf(file);
+}
+
+// Delete a record AND its backups. Used when a job is finished or the
+// operator discards it: a missing primary with backups still present
+// means "crashed mid-rename" to the boot recovery, so a deliberate
+// delete must take the whole chain or the job would resurrect.
+function resumeRemoveWithBackups(file) {
+  try {
+    if (fs.existsSync(file)) {
+      fs.unlinkSync(file);
+    }
+  } catch (resumeRemoveErr) {}
+  var chain = resumeBackupPaths(file);
+  for (var i = 0; i < chain.length; i++) {
+    try {
+      if (fs.existsSync(chain[i])) {
+        fs.unlinkSync(chain[i]);
+      }
+    } catch (resumeRemoveBakErr) {}
+  }
+}
+
+// Validate one primary record; if it is missing-but-backed-up or
+// invalid (torn / zeroed / unparseable), restore the newest valid
+// backup over it. Returns the file's base name when a restore happened.
+function resumeRecoverOne(file, isJson) {
+  if (fs.existsSync(file) && resumeFileLooksValid(file, isJson)) {
+    return null;
+  }
+  var chain = resumeBackupPaths(file);
+  for (var i = 0; i < chain.length; i++) {
+    if (resumeFileLooksValid(chain[i], isJson)) {
+      fs.copyFileSync(chain[i], file);
+      resumeFsyncFile(file);
+      debug_log('[Resume] Recovered ' + path.basename(file) + ' from backup');
+      return path.basename(file);
+    }
+  }
+  return null;
+}
+
+function resumeBootRecoverFiles() {
+  var recovered = [];
+  var one = resumeRecoverOne(resumeStateFile, true);
+  if (one) {
+    recovered.push(one);
+  }
+  one = resumeRecoverOne(resumeBanksFile, true);
+  if (one) {
+    recovered.push(one);
+  }
+  one = resumeRecoverOne(resumeQueueFile, false);
+  if (one) {
+    recovered.push(one);
+  }
+  if (recovered.length > 0) {
+    resumeRecoveredNote = 'Job record recovered from backup after a crash: ' + recovered.join(', ');
+    debug_log('[Resume] Boot recovery restored: ' + recovered.join(', '));
+  }
+  return recovered;
+}
+
+// The full list (Dennis, Dec 9 2026 ~16:15 EST: "a drop down file
+// search whatever to select the job that you wish to resume"): every
+// resumable job — the active bank first, then shelved banks newest
+// first — so the operator picks from the dropdown instead of the
+// program guessing a single job.
+function resumeRecoveryCandidates(state, store, queueExists) {
+  function makeCandidate(source, fileName, fileKey, fileSize, executed, total, updatedAt) {
+    return {
+      source: source,
+      fileName: fileName,
+      fileKey: fileKey,
+      fileSize: (typeof fileSize === 'number') ? fileSize : null,
+      executed: executed,
+      total: total,
+      pct: (typeof total === 'number' && total > 0) ? Math.floor(100 * executed / total) : 0,
+      updatedAt: (typeof updatedAt === 'number') ? updatedAt : 0
+    };
+  }
+  function valid(executed, total) {
+    return typeof executed === 'number' && executed > 0 && typeof total === 'number' && executed < total;
+  }
+  var list = [];
+  if (state && !state.finished && valid(state.executedPointer, state.total) && queueExists('active', null)) {
+    list.push(makeCandidate('active', String(state.fileName || 'job'), state.fileKey || null, state.fileSize, state.executedPointer, state.total, state.updatedAt));
+  }
+  if (store && store.banks && typeof store.banks === 'object') {
+    var shelved = [];
+    for (var key in store.banks) {
+      if (Object.prototype.hasOwnProperty.call(store.banks, key)) {
+        var entry = store.banks[key];
+        if (entry && valid(entry.executedPointer, entry.total) && queueExists('shelved', key)) {
+          shelved.push(makeCandidate('shelved', String(entry.fileName || 'job'), entry.fileKey || key, entry.fileSize, entry.executedPointer, entry.total, entry.updatedAt));
+        }
+      }
+    }
+    shelved.sort(function(a, b) {
+      return b.updatedAt - a.updatedAt;
+    });
+    list = list.concat(shelved);
+  }
+  return list;
+}
+
+// The startup prompt's decision (pure): given the active bank state and
+// the per-file store, which unfinished job should the program offer?
+// The active bank wins; otherwise the newest unfinished shelved bank
+// whose queue file still exists. queueExists(kind, key) answers the
+// on-disk checks so this stays testable.
+function resumeRecoveryCandidate(state, store, queueExists) {
+  var list = resumeRecoveryCandidates(state, store, queueExists);
+  return list.length ? list[0] : null;
+}
+
+// The single place the resume stop pointer is decided. Default: the
+// recorded stop line; a typed line below it wins; a typed line ABOVE
+// it is clamped back to the recorded stop — unless the operator
+// explicitly overrode in the dialog, in which case the typed line is
+// honored (still bounded by the lines actually on disk).
+function resumeComputeStopPointer(executedPointer, queueLength, requestedLine, override) {
+  if (typeof requestedLine !== 'number' || !isFinite(requestedLine)) {
+    return executedPointer;
+  }
+  var requested = Math.floor(requestedLine);
+  if (override) {
+    return Math.max(0, Math.min(requested, queueLength));
+  }
+  return Math.max(0, Math.min(requested, executedPointer, queueLength));
+}
+
+// Publish the startup-prompt data (and any boot-recovery note) into
+// the broadcast status for the frontend.
+function resumePublishRecovery() {
+  var state = null;
+  var store = null;
+  try {
+    if (fs.existsSync(resumeStateFile)) {
+      state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    }
+  } catch (resumePubStateErr) {}
+  try {
+    if (fs.existsSync(resumeBanksFile)) {
+      store = JSON.parse(fs.readFileSync(resumeBanksFile, 'utf8'));
+    }
+  } catch (resumePubBanksErr) {}
+  var candidates = resumeRecoveryCandidates(state, store, function(kind, key) {
+    return fs.existsSync(kind === 'active' ? resumeQueueFile : resumeBankQueueFile(key));
+  });
+  status.comms.resumeRecovery = candidates.length ? candidates[0] : null;
+  status.comms.resumeRecoveryList = candidates;
+  status.comms.resumeRecovered = resumeRecoveredNote;
+  // v2.0.2: expose the recorded stop point's tool position so the
+  // Resume dialog can show it without asking.
+  resumePublishStopPoint(candidates.length ? candidates[0] : null);
+  return status.comms.resumeRecovery;
+}
+
+// Total time a job has spent carving, across ALL its segments
+// (Dennis, Dec 9 2026 ~16:18 EST): a job interrupted and resumed —
+// even across PC crashes — reports one true total. elapsedBaseMs
+// carries the finished segments; the live segment adds on top.
+function resumeElapsedTotalMs(meta, now) {
+  if (!meta) {
+    return 0;
+  }
+  var base = (typeof meta.elapsedBaseMs === 'number') ? meta.elapsedBaseMs : 0;
+  var live = (typeof meta.startedAt === 'number' && typeof now === 'number' && now > meta.startedAt) ? (now - meta.startedAt) : 0;
+  return base + live;
+}
+
+// Job log (Dennis, Dec 9 2026 ~16:17 EST: "Ideally all jobs should be
+// logged"): every job leaves a permanent record — started, stopped
+// (banked), resumed, finished — in job-log.json next to the banks.
+// Append-style, newest last, capped at 300 entries; written with the
+// same fsync'd atomic writer as the banks. Fail-silent by design: a
+// log problem must never break a job.
+function resumeJobLog(event, meta) {
+  try {
+    var file = (typeof resumeJobLogFile !== 'undefined') ? resumeJobLogFile : null;
+    if (!file || !meta) {
+      return;
+    }
+    var entries = [];
+    if (fs.existsSync(file)) {
+      var parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed)) {
+        entries = parsed;
+      }
+    }
+    var executed = (typeof meta.executed === 'number') ? meta.executed : ((typeof meta.maxExecuted === 'number') ? meta.maxExecuted : null);
+    var total = (typeof meta.total === 'number') ? meta.total : null;
+    entries.push({
+      ts: new Date().toISOString(),
+      event: event,
+      fileName: meta.fileName || null,
+      fileKey: meta.fileKey || null,
+      fileSize: (typeof meta.fileSize === 'number') ? meta.fileSize : null,
+      total: total,
+      executed: executed,
+      pct: (total && executed !== null) ? Math.floor(100 * executed / total) : null,
+      elapsedMs: (typeof meta.elapsedMs === 'number') ? meta.elapsedMs : null,
+      saved: false
+    });
+    if (entries.length > 300) {
+      entries = entries.slice(entries.length - 300);
+    }
+    resumeWriteFileAtomic(file, JSON.stringify(entries, null, 1), true);
+  } catch (jobLogErr) {}
+}
+// --- Restart Redesign (index-v18, Dec 9 2026) END ---------------------
+// --- Duplicate-Job Guard (index-v19, Dec 9 2026) BEGIN -----------------
+// Fail-safe against a job ever being loaded into the run queue twice.
+//
+// Incident (Dec 9 2026, ~17:39 EST): "3D Finish 1.gcode" (2,558,684 file
+// lines, 65,174,481 bytes) was submitted twice, 8.6 seconds apart -
+// job-log.json shows two 'started' captures, the second with total
+// 5,117,382 = exactly 2x the first (2,558,691 queue lines per pass).
+//
+// Root cause: runJob() APPENDS every submitted line to the global
+// gcodeQueue via addQToEnd() and never clears or checks the queue first,
+// and it accepted a new job submission while a job was already running
+// (connectionStatus 3). The queue is only emptied when a job completes,
+// is stopped, or the port closes - so the second submission (a re-click
+// while the first 2.5M-line parse made the start look unresponsive)
+// silently concatenated the file onto itself, and resumeCaptureStart()
+// recorded the doubled queue length as the job total.
+//
+// The guard, in three parts:
+//  1. jobRunGuardDecision(): while a job is active (running, or its
+//     queue still loaded), ANY new job submission is refused -
+//     'block-duplicate' if the content is byte-identical to the active
+//     job, 'block-busy' if it is a different file. The refusal happens
+//     before any state is mutated, so the active job is never touched.
+//     Once the active job finishes or is stopped (queue dumped), the
+//     SAME file can be run again as a fresh job - that is normal and is
+//     NOT blocked; the guard only targets duplication within one queue.
+//  2. jobContentSelfDuplicate(): a single submission whose content is
+//     the same G-code twice back-to-back (a doubled file on disk) is
+//     trimmed to ONE copy and the trim is announced in the log - never
+//     run twice, never a dead-end block. A size threshold (below) keeps
+//     small files out of this check entirely, so a small job that
+//     legitimately repeats a pattern can never be misread as a double.
+//  3. Fingerprints are SHA-256 over the exact submitted text. The active
+//     job's fingerprint is recorded when a job starts - including a
+//     resumed job - and cleared when it completes; activeness is ALSO
+//     derived from the live queue at decision time, so a stop or a
+//     disconnect can never leave the guard stuck on.
+var jobGuardRecord = null;
+var JOB_GUARD_MIN_HALF = 10000; // chars; self-duplicate halves below this are never trimmed
+
+function jobContentHash(data) {
+  return crypto.createHash('sha256').update(data, 'utf8').digest('hex');
+}
+
+function jobContentFingerprint(data) {
+  return { hash: jobContentHash(data), bytes: Buffer.byteLength(data, 'utf8') };
+}
+
+function jobContentSelfDuplicate(data) {
+  var none = { doubled: false, data: data };
+  if (typeof data !== 'string' || data.length < JOB_GUARD_MIN_HALF * 2) {
+    return none;
+  }
+  var splits = [];
+  if (data.length % 2 === 0) {
+    splits.push(data.length / 2);
+  }
+  if ((data.length - 1) % 2 === 0) {
+    splits.push((data.length - 1) / 2); // halves joined by one separator char, e.g. '\n'
+  }
+  for (var s = 0; s < splits.length; s++) {
+    var half = splits[s];
+    if (half < JOB_GUARD_MIN_HALF) {
+      continue;
+    }
+    var first = data.substring(0, half);
+    var second = data.substring(data.length - half);
+    if (jobContentHash(first) === jobContentHash(second)) {
+      return { doubled: true, data: first };
+    }
+  }
+  return none;
+}
+
+function jobRunGuardDecision(input) {
+  if (!input || !input.jobActive) {
+    return 'allow';
+  }
+  if (input.activeHash && input.incomingHash && input.activeHash === input.incomingHash) {
+    return 'block-duplicate';
+  }
+  return 'block-busy';
+}
+
+function jobGuardNoteStart(fingerprint, fileName) {
+  jobGuardRecord = {
+    hash: fingerprint.hash,
+    bytes: fingerprint.bytes,
+    fileName: fileName || 'job'
+  };
+}
+
+function jobGuardNoteEnd() {
+  jobGuardRecord = null;
+}
+
+function jobGuardCurrent() {
+  return jobGuardRecord;
+}
+// --- Duplicate-Job Guard (index-v19, Dec 9 2026) END -------------------
+
+
+// --- Resume state write coalescing (index-v12, Dec 8 2026) -------------
+// Z-stutter fix. The 500 ms progress tick used to fire a temp-file write
+// + rename on EVERY tick, even when the executed pointer had not moved,
+// and overlapping async writes raced on the same temp path. On the shop
+// PC (Core 2 Duo, spinning disk, Defender scanning every created file)
+// that was a twice-a-second disk pulse inside the same process that
+// feeds Grbl; with Z-heavy toolpaths (tiny segments, only fractions of
+// a second of planner buffer) any hiccup starves the planner and the
+// axis stutters. Now: a progress write is issued only when the banked
+// executed pointer actually changed, async writes are coalesced (at
+// most one in flight; ticks landing during a write just refresh the
+// pending snapshot), and a generation counter makes sync writes (job
+// start / final bank) and bank clears authoritative -- a stale async
+// write can never rename over them or resurrect a cleared bank.
+var resumeLastBankedPointer = -1;
+var resumeStateWriteInFlight = false;
+var resumeStateWritePending = null;
+var resumeStateGeneration = 0;
+
+function resumeFlushPendingState() {
+  if (resumeStateWriteInFlight || resumeStateWritePending === null) {
+    return;
+  }
+  var data = resumeStateWritePending;
+  var generation = resumeStateGeneration;
+  resumeStateWritePending = null;
+  resumeStateWriteInFlight = true;
+  resumeStateWriteStartedAt = new Date().getTime();
+  var tmpFile = resumeStateFile + '.tmp';
+  // Restart Redesign (index-v18): snapshot the current primary into the
+  // backup chain before this write replaces it.
+  resumeRotateBackups(resumeStateFile, true);
+  fs.writeFile(tmpFile, data, function(writeErr) {
+    if (writeErr) {
+      resumeStateWriteInFlight = false;
+      resumeStateWriteStartedAt = 0;
+      resumeFlushPendingState();
+      return;
+    }
+    if (generation !== resumeStateGeneration) {
+      // A sync write or a bank clear superseded this snapshot while it
+      // was being written: discard it, never rename it over the bank.
+      fs.unlink(tmpFile, function() {
+        resumeStateWriteInFlight = false;
+        resumeStateWriteStartedAt = 0;
+        resumeFlushPendingState();
+      });
+      return;
+    }
+    // Restart Redesign (index-v18): fsync the temp file BEFORE the
+    // rename, so a crash can never promote a renamed-but-unflushed
+    // (zeroed) state file — the exact failure that ate the bank on
+    // Dec 9 2026.
+    fs.open(tmpFile, 'r', function(openErr, fd) {
+      if (openErr) {
+        resumeStateWriteInFlight = false;
+        resumeStateWriteStartedAt = 0;
+        resumeFlushPendingState();
+        return;
+      }
+      fs.fsync(fd, function() {
+        fs.close(fd, function() {
+          fs.rename(tmpFile, resumeStateFile, function() {
+            resumeFsyncDirOf(resumeStateFile);
+            resumeStateWriteInFlight = false;
+            resumeStateWriteStartedAt = 0;
+            resumeFlushPendingState();
+          });
+        });
+      });
+    });
+  });
+}
+
+function resumeWriteStateAsync(data) {
+  resumeStateWritePending = data;
+  resumeFlushPendingState();
+}
+
+function resumeWriteState(syncWrite) {
+  if (!resumeJobMeta) {
+    return;
+  }
+  // The banked executed count is MONOTONIC (bug found live by Dennis
+  // Schall, Dec 7 2026): when an e-stop drops the serial port, CONTROL
+  // zeroes queuePointer and sentBuffer, so a state write landing after
+  // the drop would bank 0 over the true stop line and the resume would
+  // restart the job from the top. Never write a lower executed count
+  // than the highest one already banked for this job.
+  var pointer = resumeExecutedPointer();
+  if (typeof resumeJobMeta.maxExecuted !== 'number') {
+    resumeJobMeta.maxExecuted = 0;
+  }
+  if (pointer < resumeJobMeta.maxExecuted) {
+    pointer = resumeJobMeta.maxExecuted;
+  } else {
+    resumeJobMeta.maxExecuted = pointer;
+  }
+  var state = {
+    fileName: resumeJobMeta.fileName,
+    fileKey: resumeJobMeta.fileKey || resumeBankKey(resumeJobMeta.fileName, resumeJobMeta.fileSize),
+    fileSize: (typeof resumeJobMeta.fileSize === 'number') ? resumeJobMeta.fileSize : null,
+    total: resumeJobMeta.total,
+    sentPointer: queuePointer,
+    executedPointer: pointer,
+    startedAt: resumeJobMeta.startedAt,
+    elapsedMs: resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()),
+    updatedAt: new Date().getTime(),
+    finished: false
+  };
+  status.comms.resumeAvailable = true;
+  status.comms.resumeFileName = state.fileName;
+  status.comms.resumeFileKey = state.fileKey;
+  status.comms.resumeFileSize = state.fileSize;
+  status.comms.resumeExecuted = state.executedPointer;
+  status.comms.resumeTotal = state.total;
+  try {
+    if (syncWrite) {
+      // Authoritative write (job start, or the final bank before the
+      // queue is dumped): it supersedes any async snapshot in flight.
+      resumeStateGeneration++;
+      resumeStateWritePending = null;
+      resumeWriteFileAtomic(resumeStateFile, JSON.stringify(state), true);
+      resumeLastBankedPointer = pointer;
+    } else if (pointer !== resumeLastBankedPointer) {
+      // Progress tick: bank only when the executed pointer moved --
+      // an unchanged pointer would rewrite the identical state file
+      // for nothing (see the v12 note above resumeFlushPendingState).
+      resumeLastBankedPointer = pointer;
+      resumeWriteStateAsync(JSON.stringify(state));
+    }
+  } catch (resumeWriteErr) {
+    debug_log('E-Stop Job Resume: state write failed: ' + resumeWriteErr.message);
+  }
+}
+
+function resumeCaptureStart(object) {
+  if (!resumeEngine) {
+    return;
+  }
+  // v2.0.2: preserve the previous job's records before this start
+  // overwrites them (once per launch), and start the checkpoint clock.
+  resumeArchiveStateOnce();
+  resumeNoteSyncCheckpoint(new Date().getTime());
+  var newFileName = object.fileName || 'job';
+  var newFileSize = (typeof object.fileSize === 'number' && isFinite(object.fileSize) && object.fileSize > 0) ? Math.floor(object.fileSize) : null;
+  var newKey = resumeBankKey(newFileName, newFileSize);
+  // Per-file banks (index-v16): starting a job replaces the active bank.
+  // If the bank being replaced is an unfinished job for a DIFFERENT file,
+  // shelve it into the per-file store first instead of losing it.
+  var shelved = resumeShelveActiveBank(newKey);
+  if (shelved) {
+    resumeEmitInfo('Bank for ' + shelved.fileName + ' shelved at line ' + shelved.executedPointer + ' of ' + shelved.total + ' — load that file again any time to resume it.');
+  }
+  // A fresh run of a file supersedes any older shelved bank for that same
+  // file: the new capture below becomes its only resume point.
+  if (resumeLoadBanks().banks[newKey]) {
+    resumeRemoveBank(newKey);
+  }
+  resumeJobMeta = {
+    fileName: newFileName,
+    fileKey: newKey,
+    fileSize: newFileSize,
+    total: gcodeQueue.length,
+    startedAt: new Date().getTime(),
+    elapsedBaseMs: 0,
+    maxExecuted: 0
+  };
+  try {
+    resumeWriteFileAtomic(resumeQueueFile, gcodeQueue.join('\n'), true);
+  } catch (resumeQueueErr) {
+    debug_log('E-Stop Job Resume: queue snapshot failed: ' + resumeQueueErr.message);
+  }
+  resumeWriteState(true);
+  resumeJobLog('started', resumeJobMeta);
+  debug_log('E-Stop Job Resume: capturing ' + resumeJobMeta.fileName + ' (' + resumeJobMeta.total + ' lines)');
+}
+
+function resumeCaptureProgress() {
+  // v2.0.2 watchdog first: a stalled async writer latch (see the
+  // Stopping Point + Writer Watchdog block) must be reset even if the
+  // status check below bails out.
+  resumeWriterWatchdog(new Date().getTime());
+  // Only bank progress while a job is actually running (connectionStatus
+  // 3). After an e-stop drops the port the status leaves 3 and CONTROL
+  // zeroes its queue counters; a progress write then would bank garbage.
+  // The monotonic guard in resumeWriteState is the second line of defence.
+  if (!status || !status.comms || status.comms.connectionStatus !== 3) {
+    return;
+  }
+  // v2.0.2 hard checkpoint: at least once a minute, bank through the
+  // durable SYNC path so progress survives even if the async write
+  // chain is dead.
+  var nowMs = new Date().getTime();
+  if (resumeSyncCheckpointDue(nowMs)) {
+    resumeNoteSyncCheckpoint(nowMs);
+    resumeWriteState(true);
+    return;
+  }
+  resumeWriteState(false);
+}
+
+function resumeCaptureFinal() {
+  // Called before the queue is dumped (stop / clear alarm): bank the exact
+  // executed count synchronously so the e-stop record is never lost.
+  resumeWriteState(true);
+  if (resumeJobMeta) {
+    resumeJobLog('stopped', {
+      fileName: resumeJobMeta.fileName,
+      fileKey: resumeJobMeta.fileKey,
+      fileSize: resumeJobMeta.fileSize,
+      total: resumeJobMeta.total,
+      executed: resumeLastBankedPointer,
+      elapsedMs: resumeElapsedTotalMs(resumeJobMeta, new Date().getTime())
+    });
+  }
+}
+
+// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) BEGIN -
+// v2.0.2 — three repairs from the Dec 9/10 finish-pass loss, where a
+// 2.5M-line 3D Finish run carved for hours but the banked record froze
+// at executed line 4,439 (~11.5 minutes in):
+//  (1) STOPPING POINT: the Resume dialog can ask "where was the tool
+//      at line N?" (resumePointAtLine), and the reverse — "which line
+//      matches where the tool is sitting now?" (resumeFindLines) — so
+//      a pickup can be matched to the visible cut boundary on the
+//      piece when the recorded stop point is wrong or missing.
+//  (2) WRITER WATCHDOG: the async state writer (index-v12 coalescing)
+//      latches resumeStateWriteInFlight while a write chain runs; if a
+//      callback in the writeFile -> fsync -> rename chain is ever
+//      lost, the latch sticks and every later progress write is
+//      silently swallowed while the carve runs on. The watchdog
+//      force-resets a latch older than 10 s, and resumeCaptureProgress
+//      banks a durable sync checkpoint at least every 60 s regardless.
+//  (3) ARCHIVE-ONCE: once per launch, before the first state/queue
+//      overwrite, the state/banks/log records are copied into
+//      archive/state-<YYYYMMDD-HHmmss>/ under the state dir, so a
+//      resume can never again destroy the only copy of a previous
+//      record (the Dec 11 resume overwrote the .rbak chain within
+//      seconds of starting).
+var resumeStateWriteStartedAt = 0;
+var resumeLastSyncCheckpointMs = 0;
+var resumeArchiveDoneThisLaunch = false;
+var resumePointCacheKey = null;
+var resumePointCacheLines = null;
+
+function resumeParseWords(line) {
+  // Mirrors resume-engine's parseWords (not exported there): letter ->
+  // value for every word token on the line.
+  var words = {};
+  var re = /([A-Za-z])(-?\d+\.?\d*)/g;
+  var m;
+  var text = String(line || '');
+  while ((m = re.exec(text)) !== null) {
+    words[m[1].toUpperCase()] = parseFloat(m[2]);
+  }
+  return words;
+}
+
+function resumeWriterStalled(nowMs) {
+  return !!(resumeStateWriteInFlight && resumeStateWriteStartedAt > 0 && (nowMs - resumeStateWriteStartedAt) > 10000);
+}
+
+function resumeWriterWatchdog(nowMs) {
+  if (!resumeWriterStalled(nowMs)) {
+    return false;
+  }
+  debug_log('[Resume] state writer stalled: a write has been in flight for ' + (nowMs - resumeStateWriteStartedAt) + ' ms — resetting the latch and flushing the pending state.');
+  resumeStateWriteInFlight = false;
+  resumeStateWriteStartedAt = 0;
+  resumeFlushPendingState();
+  return true;
+}
+
+function resumeSyncCheckpointDue(nowMs) {
+  return (nowMs - resumeLastSyncCheckpointMs) >= 60000;
+}
+
+function resumeNoteSyncCheckpoint(nowMs) {
+  resumeLastSyncCheckpointMs = nowMs;
+}
+
+function resumeArchiveStateOnce() {
+  if (resumeArchiveDoneThisLaunch) {
+    return null;
+  }
+  resumeArchiveDoneThisLaunch = true;
+  try {
+    var now = new Date();
+    function pad(n) {
+      return (n < 10 ? '0' : '') + n;
+    }
+    var stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
+    var dir = path.join(resumeStateDir, 'archive', 'state-' + stamp);
+    var sources = [resumeStateFile, resumeBanksFile, resumeJobLogFile];
+    var copied = [];
+    for (var i = 0; i < sources.length; i++) {
+      if (sources[i] && fs.existsSync(sources[i])) {
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.copyFileSync(sources[i], path.join(dir, path.basename(sources[i])));
+        copied.push(path.basename(sources[i]));
+      }
+    }
+    if (copied.length) {
+      debug_log('[Resume] archived job records to ' + dir + ' (' + copied.join(', ') + ')');
+      return dir;
+    }
+    return null;
+  } catch (archiveErr) {
+    debug_log('[Resume] archive-once failed: ' + archiveErr.message);
+    return null;
+  }
+}
+
+function resumeLoadQueueLinesCached() {
+  var st = fs.statSync(resumeQueueFile);
+  var key = st.mtimeMs + ':' + st.size;
+  if (resumePointCacheLines && resumePointCacheKey === key) {
+    return resumePointCacheLines;
+  }
+  var lines = fs.readFileSync(resumeQueueFile, 'utf8').split('\n');
+  resumePointCacheKey = key;
+  resumePointCacheLines = lines;
+  return lines;
+}
+
+function resumePointAtLine(lines, line) {
+  if (!resumeEngine) {
+    throw new Error('resume engine unavailable');
+  }
+  var total = lines.length;
+  var n = (typeof line === 'number' && isFinite(line)) ? Math.floor(line) : 0;
+  n = Math.max(0, Math.min(n, total));
+  var st = resumeEngine.scanExecuted(lines, n);
+  return {
+    line: n,
+    total: total,
+    x: st.pos.x,
+    y: st.pos.y,
+    z: st.pos.z,
+    safeZ: st.maxZ,
+    units: st.units
+  };
+}
+
+function resumeFindLines(lines, targetMm) {
+  // Reverse lookup. targetMm is the live WORK position in mm (the
+  // server always stores DRO positions in mm). File positions are
+  // tracked in the file's own units; the target is converted using
+  // the units in effect at each line. A motion line matches when the
+  // tool position AFTER it lands within tolerance in X and Y
+  // (0.5 mm in a mm file, 0.02 in in an inch file).
+  var total = lines.length;
+  var globalMaxZ = null;
+  if (resumeEngine) {
+    globalMaxZ = resumeEngine.scanExecuted(lines, total).maxZ;
+  }
+  var pos = { x: 0, y: 0, z: 0 };
+  var absolute = true;
+  var units = 21;
+  var matches = [];
+  // A candidate's "segment end" flag can only be decided once the
+  // NEXT motion line is known (it changes Y by more than ~a stepover,
+  // or it retracts Z to the file's safe height), so candidates are
+  // held in `pending` and resolved one motion line later.
+  var pending = null;
+  function flushPending(nextDeltaY, nextZ, hasNext) {
+    if (!pending) {
+      return;
+    }
+    var segEnd = false;
+    if (!hasNext) {
+      segEnd = true; // no further motion: end of program
+    } else if (nextDeltaY !== null && Math.abs(nextDeltaY) > pending.tol * 2) {
+      segEnd = true;
+    } else if (globalMaxZ !== null && nextZ !== null && Math.abs(nextZ - globalMaxZ) < 0.001) {
+      segEnd = true;
+    }
+    pending.segmentEnd = segEnd;
+    matches.push(pending);
+    pending = null;
+  }
+  for (var i = 0; i < total; i++) {
+    var w = resumeParseWords(lines[i]);
+    if (w.G === 20 || w.G === 21) {
+      units = w.G;
+    }
+    if (w.G === 90) {
+      absolute = true;
+    }
+    if (w.G === 91) {
+      absolute = false;
+    }
+    var g = w.G;
+    var isMotion = (g === 0 || g === 1 || g === 2 || g === 3);
+    if (!isMotion) {
+      continue;
+    }
+    var prevY = pos.y;
+    var axes = ['X', 'Y', 'Z'];
+    for (var a = 0; a < 3; a++) {
+      var letter = axes[a];
+      if (typeof w[letter] === 'number') {
+        var key = letter.toLowerCase();
+        pos[key] = absolute ? w[letter] : pos[key] + w[letter];
+      }
+    }
+    flushPending(pos.y - prevY, pos.z, true);
+    var tol = (units === 20) ? 0.02 : 0.5;
+    var scale = (units === 20) ? (1 / 25.4) : 1;
+    var dx = pos.x - targetMm.x * scale;
+    var dy = pos.y - targetMm.y * scale;
+    if (Math.abs(dx) <= tol && Math.abs(dy) <= tol) {
+      var zClose = false;
+      if (typeof targetMm.z === 'number') {
+        zClose = Math.abs(pos.z - targetMm.z * scale) <= tol;
+      }
+      pending = {
+        line: i + 1,
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        dist: Math.sqrt(dx * dx + dy * dy),
+        zClose: zClose,
+        tol: tol,
+        segmentEnd: false
+      };
+    }
+  }
+  flushPending(null, null, false);
+  matches.sort(function(a, b) {
+    if (a.segmentEnd !== b.segmentEnd) {
+      return a.segmentEnd ? -1 : 1;
+    }
+    if (a.zClose !== b.zClose) {
+      return a.zClose ? -1 : 1;
+    }
+    if (a.line !== b.line) {
+      return b.line - a.line;
+    }
+    return a.dist - b.dist;
+  });
+  var out = [];
+  for (var k = 0; k < Math.min(matches.length, 10); k++) {
+    out.push({ line: matches[k].line, x: matches[k].x, y: matches[k].y, z: matches[k].z });
+  }
+  return { candidates: out, total: total };
+}
+
+function resumePublishStopPoint(candidate) {
+  try {
+    status.comms.resumeStopX = null;
+    status.comms.resumeStopY = null;
+    status.comms.resumeStopZ = null;
+    status.comms.resumeStopSafeZ = null;
+    status.comms.resumeStopUnits = null;
+    if (!candidate || !resumeEngine) {
+      return;
+    }
+    var lines = null;
+    if (candidate.source === 'shelved' && candidate.fileKey) {
+      var bankFile = resumeBankQueueFile(candidate.fileKey);
+      if (!fs.existsSync(bankFile)) {
+        return;
+      }
+      lines = fs.readFileSync(bankFile, 'utf8').split('\n');
+    } else {
+      lines = resumeLoadQueueLinesCached();
+    }
+    var pt = resumePointAtLine(lines, candidate.executed);
+    status.comms.resumeStopX = pt.x;
+    status.comms.resumeStopY = pt.y;
+    status.comms.resumeStopZ = pt.z;
+    status.comms.resumeStopSafeZ = pt.safeZ;
+    status.comms.resumeStopUnits = pt.units;
+  } catch (stopPointErr) {
+    debug_log('[Resume] stop-point publish failed: ' + stopPointErr.message);
+  }
+}
+// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) END ---
+
+function resumeCaptureClear() {
+  // Per-file banks (index-v16): a completed job's shelved bank (if any is
+  // still on the shelf for its key) is cleared too — it has nothing left
+  // to resume.
+  var clearedKey = resumeJobMeta ? (resumeJobMeta.fileKey || resumeBankKey(resumeJobMeta.fileName, resumeJobMeta.fileSize)) : null;
+  resumeJobMeta = null;
+  // Invalidate any async state write still in flight: without this its
+  // rename could resurrect the banked state file just deleted below.
+  resumeStateGeneration++;
+  resumeStateWritePending = null;
+  resumeLastBankedPointer = -1;
+  status.comms.resumeAvailable = false;
+  try {
+    // Restart Redesign (index-v18): take the backup chains too, or the
+    // boot recovery would resurrect a job that finished / was cleared.
+    resumeRemoveWithBackups(resumeStateFile);
+    resumeRemoveWithBackups(resumeQueueFile);
+  } catch (resumeClearErr) {
+    debug_log('E-Stop Job Resume: clear failed: ' + resumeClearErr.message);
+  }
+  if (clearedKey) {
+    resumeRemoveBank(clearedKey);
+  }
+  resumePublishRecovery();
+}
+
+function resumeRestoreAvailability() {
+  // Once per run: if a previous session banked an unfinished job (the app
+  // or the machine died mid-job), offer it for resume in this session too.
+  if (resumeRestored) {
+    return;
+  }
+  resumeRestored = true;
+  if (!resumeEngine) {
+    return;
+  }
+  // Restart Redesign (index-v18): validate the on-disk records before
+  // anything reads them — a crash can leave a primary zeroed or torn,
+  // in which case the newest valid backup takes its place.
+  resumeBootRecoverFiles();
+  try {
+    // Per-file banks (index-v16): publish whatever is on the shelf. A
+    // legacy single bank needs no migration step — it IS the active bank
+    // below, and the shelve-on-capture path files it into the store the
+    // first time a different job starts.
+    resumePublishBanks();
+    var bankCount = (status.comms.resumeBanks || []).length;
+    if (bankCount > 0) {
+      debug_log('E-Stop Job Resume: ' + bankCount + ' shelved bank(s) available in the per-file store');
+    }
+    if (fs.existsSync(resumeStateFile) && fs.existsSync(resumeQueueFile)) {
+      var savedResume = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+      if (savedResume && !savedResume.finished && savedResume.executedPointer > 0 && savedResume.executedPointer < savedResume.total) {
+        status.comms.resumeAvailable = true;
+        status.comms.resumeFileName = savedResume.fileName;
+        status.comms.resumeFileKey = savedResume.fileKey || resumeBankKey(savedResume.fileName, savedResume.fileSize);
+        status.comms.resumeFileSize = (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null;
+        status.comms.resumeExecuted = savedResume.executedPointer;
+        status.comms.resumeTotal = savedResume.total;
+        debug_log('E-Stop Job Resume: interrupted job available: ' + savedResume.fileName + ' at line ' + savedResume.executedPointer + ' of ' + savedResume.total);
+      }
+    }
+    resumePublishRecovery();
+  } catch (resumeRestoreErr) {
+    debug_log('E-Stop Job Resume: restore check failed: ' + resumeRestoreErr.message);
+  }
+}
+
+// Per-file banks (index-v16): the frontend emits resumeSelectBank when a
+// loaded file has a shelved bank. Promote that bank back to the active
+// bank files so the existing Resume button / dialog / resumeLastJob flow
+// work on it unchanged. Any different unfinished active bank is shelved
+// first — switching files never destroys a resume point.
+function resumePromoteBank(key) {
+  if (!resumeEngine || !key) {
+    return;
+  }
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is running — its bank cannot be swapped right now.');
+    return;
+  }
+  try {
+    var activeKey = null;
+    if (fs.existsSync(resumeStateFile)) {
+      var activeState = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+      if (activeState) {
+        activeKey = activeState.fileKey || resumeBankKey(activeState.fileName, activeState.fileSize);
+      }
+    }
+    if (activeKey === key) {
+      return; // already the active bank; the Resume offer already points at it
+    }
+    var store = resumeLoadBanks();
+    var entry = store.banks[key];
+    if (!entry) {
+      return;
+    }
+    var shelfQueue = resumeBankQueueFile(key);
+    if (!fs.existsSync(shelfQueue)) {
+      debug_log('E-Stop Job Resume: shelved queue missing for key ' + key);
+      return;
+    }
+    resumeShelveActiveBank(key);
+    store = resumeLoadBanks(); // reload: shelving just rewrote the store
+    // Authoritative swap: bump the generation so no in-flight async
+    // progress write can rename over the promoted bank.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    fs.copyFileSync(shelfQueue, resumeQueueFile);
+    resumeFsyncFile(resumeQueueFile);
+    var promotedState = {
+      fileName: entry.fileName,
+      fileKey: entry.fileKey,
+      fileSize: entry.fileSize,
+      total: entry.total,
+      sentPointer: entry.sentPointer,
+      executedPointer: entry.executedPointer,
+      startedAt: entry.startedAt,
+      updatedAt: entry.updatedAt,
+      finished: false
+    };
+    resumeWriteFileAtomic(resumeStateFile, JSON.stringify(promotedState), true);
+    resumeLastBankedPointer = entry.executedPointer;
+    delete store.banks[key];
+    resumeSaveBanks(store);
+    if (fs.existsSync(shelfQueue)) {
+      fs.unlinkSync(shelfQueue);
+    }
+    status.comms.resumeAvailable = true;
+    status.comms.resumeFileName = entry.fileName;
+    status.comms.resumeFileKey = entry.fileKey;
+    status.comms.resumeFileSize = entry.fileSize;
+    status.comms.resumeExecuted = entry.executedPointer;
+    status.comms.resumeTotal = entry.total;
+    resumePublishRecovery();
+    resumeEmitInfo('Bank for ' + entry.fileName + ' restored: stopped at line ' + entry.executedPointer + ' of ' + entry.total + ' — press Resume Job to pick it up.');
+    debug_log('E-Stop Job Resume: bank promoted for ' + entry.fileName + ' at line ' + entry.executedPointer);
+  } catch (resumePromoteErr) {
+    debug_log('E-Stop Job Resume: bank promotion failed: ' + resumePromoteErr.message);
+  }
+}
+
+// --- Assign a file identity to a bank that has none (index-v17, Dec 8 2026)
+// Dennis's addition to per-file banks: legacy banks know only their stop
+// line (fileName is literally "job (resumed)...", no real name / size),
+// and index-v16 could only heal that identity by resuming with the real
+// file loaded. Dennis may need to run ANOTHER file first (his example:
+// a clearance pocket around a deep carve, because the bit is too short
+// and the router would hit the top of the material), so the Resume
+// dialog now lets him TELL the bank which file it belongs to: the
+// frontend sends the chosen file's name (+ size when picked through the
+// file picker) and this updates the ACTIVE bank's state in place. From
+// then on shelving / return-offers key on that identity exactly as for
+// any index-v16 bank.
+function resumeAssignBankIdentity(fileName, fileSize) {
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is running - bank identity can only be assigned while stopped.');
+    return;
+  }
+  var cleanName = String(fileName || '').replace(/[\r\n]/g, ' ').trim();
+  if (!cleanName) {
+    resumeEmitInfo('No file name given - bank identity not assigned.');
+    return;
+  }
+  var cleanSize = (typeof fileSize === 'number' && isFinite(fileSize) && fileSize > 0) ? Math.floor(fileSize) : null;
+  try {
+    if (!fs.existsSync(resumeStateFile) || !fs.existsSync(resumeQueueFile)) {
+      resumeEmitInfo('No interrupted job bank was found to assign.');
+      return;
+    }
+    var state = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    if (!resumeBankIsUnfinished(state)) {
+      resumeEmitInfo('The banked job is already finished - nothing to assign.');
+      return;
+    }
+    var oldKey = state.fileKey || resumeBankKey(state.fileName, state.fileSize);
+    state.fileName = cleanName;
+    state.fileSize = cleanSize;
+    state.fileKey = resumeBankKey(cleanName, cleanSize);
+    state.updatedAt = new Date().getTime();
+    // Authoritative write: supersede any async progress snapshot still in
+    // flight so it cannot rename the old identity back over this one.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    resumeWriteFileAtomic(resumeStateFile, JSON.stringify(state), true);
+    resumeLastBankedPointer = state.executedPointer;
+    // If the stopped job's capture meta is still around, keep it in step
+    // so a later state write cannot resurrect the old identity.
+    if (resumeJobMeta && resumeJobMeta.total === state.total) {
+      resumeJobMeta.fileName = cleanName;
+      resumeJobMeta.fileKey = state.fileKey;
+      resumeJobMeta.fileSize = cleanSize;
+    }
+    status.comms.resumeAvailable = true;
+    status.comms.resumeFileName = state.fileName;
+    status.comms.resumeFileKey = state.fileKey;
+    status.comms.resumeFileSize = state.fileSize;
+    // If this bank had also been shelved under its old key (an earlier
+    // session can shelve the legacy bank), drop that stale shelf entry:
+    // the identity lives in the active bank now, under the new key.
+    if (oldKey && oldKey !== state.fileKey) {
+      resumeRemoveBank(oldKey);
+    }
+    var sizeText = cleanSize ? ' (' + cleanSize + ' bytes)' : ' (size unknown)';
+    resumeEmitInfo('Bank assigned to file ' + cleanName + sizeText + ' at line ' + state.executedPointer + ' of ' + state.total + ' - load that file any time to resume it; other files can run first.');
+    debug_log('E-Stop Job Resume: bank assigned to file ' + cleanName + ' (key ' + state.fileKey + ') at line ' + state.executedPointer + ' of ' + state.total);
+  } catch (resumeAssignErr) {
+    debug_log('E-Stop Job Resume: bank assignment failed: ' + resumeAssignErr.message);
+    resumeEmitInfo('Bank assignment failed: ' + resumeAssignErr.message);
+  }
+}
+// --- end resumeAssignBankIdentity (index-v17)
+
+function resumeEmitInfo(text) {
+  io.sockets.emit('data', {
+    'command': '[job resume]',
+    'response': text,
+    'type': 'info'
+  });
+}
+
+function resumeLastJob(requestedLine, adoptIdentity, override) {
+  if (!resumeEngine) {
+    resumeEmitInfo('Job resume is unavailable (resume-engine.js missing).');
+    return;
+  }
+  if (status.comms.connectionStatus === 3) {
+    resumeEmitInfo('A job is already running — stop it before resuming another.');
+    return;
+  }
+  if (status.comms.connectionStatus < 1) {
+    resumeEmitInfo('Not connected to a machine — connect first, then resume.');
+    return;
+  }
+  // v2.0.2: archive the current records before the resume re-capture
+  // overwrites them (once per launch).
+  resumeArchiveStateOnce();
+  var savedResume;
+  var savedLines;
+  try {
+    savedResume = JSON.parse(fs.readFileSync(resumeStateFile, 'utf8'));
+    savedLines = fs.readFileSync(resumeQueueFile, 'utf8').split('\n');
+  } catch (resumeReadErr) {
+    resumeEmitInfo('No interrupted job was found to resume.');
+    return;
+  }
+  if (!savedResume || savedResume.finished || !savedLines.length) {
+    resumeEmitInfo('No interrupted job was found to resume.');
+    return;
+  }
+  // Per-file banks (index-v16): banks written before file identity was
+  // threaded through /runjob carry no fileKey (the live Dec 8 bank is
+  // literally named "job (resumed)..."). When the operator resumes with
+  // the real file loaded, the frontend passes that file's name + size:
+  // adopt it as this bank's identity so shelving, completion-clearing and
+  // the return-offer all key on the real file from here on.
+  if (!savedResume.fileKey && adoptIdentity && adoptIdentity.fileName) {
+    savedResume.fileName = adoptIdentity.fileName;
+    savedResume.fileSize = (typeof adoptIdentity.fileSize === 'number' && adoptIdentity.fileSize > 0) ? Math.floor(adoptIdentity.fileSize) : null;
+    savedResume.fileKey = resumeBankKey(savedResume.fileName, savedResume.fileSize);
+    debug_log('E-Stop Job Resume: legacy bank adopted file identity: ' + savedResume.fileName + ' (key ' + savedResume.fileKey + ')');
+  }
+  // The operator may type a line number in the Resume dialog to pick the
+  // pickup point themselves (Dennis's spec). It is clamped to the file and
+  // never past the recorded stop point: the controller may not have cut
+  // beyond it, so resuming past it could skip uncut material. (index-v18:
+  // an explicit operator override confirmed in the dialog is the one
+  // exception — see resumeComputeStopPointer. Either way the outcome is
+  // announced in the log; the clamp is never silent anymore.)
+  var stopPointer = resumeComputeStopPointer(savedResume.executedPointer, savedLines.length, requestedLine, !!override);
+  if (typeof requestedLine === 'number' && isFinite(requestedLine) && stopPointer !== savedResume.executedPointer) {
+    if (override && stopPointer > savedResume.executedPointer) {
+      resumeEmitInfo('Resume line set by operator OVERRIDE: starting at line ' + stopPointer + ' — PAST the recorded stop point (line ' + savedResume.executedPointer + '). The operator confirmed this in the dialog; material between the stop point and line ' + stopPointer + ' will NOT be cut by this resume.');
+    } else {
+      resumeEmitInfo('Resume line set by operator: line ' + stopPointer + ' (recorded stop point was line ' + savedResume.executedPointer + ').');
+    }
+  } else if (typeof requestedLine === 'number' && isFinite(requestedLine) && Math.floor(requestedLine) > savedResume.executedPointer && !override) {
+    resumeEmitInfo('Requested line ' + Math.floor(requestedLine) + ' is past the recorded stop point (line ' + savedResume.executedPointer + ') and no override was confirmed — resuming from the recorded stop point.');
+  }
+  var plan = resumeEngine.buildResumePlan(savedLines, stopPointer);
+  gcodeQueue.length = 0;
+  queuePointer = 0;
+  sentBuffer.length = 0;
+  for (var p = 0; p < plan.preamble.length; p++) {
+    addQToEnd(plan.preamble[p]);
+  }
+  for (var i = plan.restartIndex; i < savedLines.length; i++) {
+    if (savedLines[i].length > 0) {
+      addQToEnd(savedLines[i]);
+    }
+  }
+  jobStartTime = new Date().getTime();
+  // Re-capture the resumed job so progress banking and the completion
+  // clear keep working exactly as for a fresh job.
+  resumeJobMeta = {
+    fileName: savedResume.fileName + ' (resumed)',
+    // The bank's identity stays the ORIGINAL file's key, not the
+    // " (resumed)" display name: completion clears the right shelf entry
+    // and a later switch shelves the resumed job under its real file.
+    fileKey: savedResume.fileKey || resumeBankKey(savedResume.fileName, savedResume.fileSize),
+    fileSize: (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null,
+    total: gcodeQueue.length,
+    startedAt: jobStartTime,
+    elapsedBaseMs: (typeof savedResume.elapsedMs === 'number') ? savedResume.elapsedMs : 0
+  };
+  try {
+    resumeWriteFileAtomic(resumeQueueFile, gcodeQueue.join('\n'), true);
+  } catch (resumeRequeueErr) {
+    debug_log('E-Stop Job Resume: re-capture failed: ' + resumeRequeueErr.message);
+  }
+  resumeWriteState(true);
+  jobGuardNoteStart(jobContentFingerprint(gcodeQueue.join('\n')), savedResume.fileName); // Duplicate-Job Guard (index-v19): a resumed job is an active job too
+  clearInterval(queueCounter);
+  queueCounter = setInterval(function() {
+    status.comms.queue = gcodeQueue.length - queuePointer
+    resumeCaptureProgress();
+    if (jogWindow) {
+      jogWindow.setProgressBar(queuePointer / gcodeQueue.length)
+    }
+  }, 500);
+  send1Q(); // send first line
+  status.comms.connectionStatus = 3;
+  resumeJobLog('resumed', {
+    fileName: savedResume.fileName,
+    fileKey: savedResume.fileKey || null,
+    fileSize: (typeof savedResume.fileSize === 'number') ? savedResume.fileSize : null,
+    total: savedResume.total,
+    executed: stopPointer
+  });
+  if (plan.entryMode === 'groove') {
+    resumeEmitInfo('Resuming ' + savedResume.fileName + ': stopped at executed line ' + stopPointer + ' of ' + savedResume.total + '; no safe retract within ' + plan.retractWindow + ' lines of the pickup, so re-entering the cut groove at line ' + (plan.restartIndex + 1) + '. Make sure the machine is homed and Z is re-zeroed before the tool reaches the work.');
+  } else {
+    resumeEmitInfo('Resuming ' + savedResume.fileName + ': stopped at executed line ' + stopPointer + ' of ' + savedResume.total + '; restarting from line ' + (plan.restartIndex + 1) + ' at the last safe retract. Make sure the machine is homed and Z is re-zeroed before the tool reaches the work.');
+  }
+}
+var jobStartTime = false;
+var jobCompletedMsg = ""; // message sent when job is done
+var uploadedgcode = ""; // var to store uploaded gcode
+var uploadedworkspace = ""; // var to store uploaded OpenBuildsCAM Workspace
+
+mkdirp(uploadsDir).then(made =>
+  debug_log('Created Uploads Temp Directory'))
+
+// Check USB Selective Suspend Settings
+function checkPowerSettings() {
+  if (process.platform == 'win32') {
+    debug_log("Checking Power Settings")
+    var powerplan = "",
+      usbselectiveAC = false,
+      usbselectiveDC = false;
+    const {
+      exec
+    } = require('child_process');
+
+    const cfg = exec('powercfg /GETACTIVESCHEME', function(error, stdout, stderr) {
+      if (error) {
+        debug_log(error.stack);
+        debug_log('Error code: ' + error.code);
+        debug_log('Signal received: ' + error.signal);
+      }
+      // console.log('Child Process STDOUT: ' + stdout);
+      // console.log('Child Process STDERR: ' + stderr);
+      powerplan = stdout.split(":")[1].split("()")[0].trim()
+    });
+
+    cfg.on('exit', function(code) {
+      debug_log('powercfg /GETACTIVESCHEME exited with exit code ' + code);
+      if (code == 0) {
+        const usbsetting = exec('powercfg /q ' + powerplan, function(error, stdout, stderr) {
+          if (error) {
+            debug_log(error.stack);
+            debug_log('Error code: ' + error.code);
+            debug_log('Signal received: ' + error.signal);
+          }
+          // console.log('Child Process STDOUT: ' + stdout);
+          // console.log('Child Process STDERR: ' + stderr);
+          usbselective = (stdout.slice(stdout.search("USB selective suspend setting") - 1)).split("\n")
+          usbselective.length = 7;
+
+          if (usbselective[5].indexOf("0x00000000") != -1) {
+            debug_log("USB Selective Suspend DISABLED on AC power ")
+            status.driver.powersettings.usbselectiveAC = false;
+          } else if (usbselective[5].indexOf("0x00000001") != -1) {
+            debug_log("USB Selective Suspend ENABLED on AC power ")
+            status.driver.powersettings.usbselectiveAC = true;
+          }
+
+          if (usbselective[6].indexOf("0x00000000") != -1) {
+            debug_log("USB Selective Suspend DISABLED on DC power ")
+            status.driver.powersettings.usbselectiveDC = false;
+          } else if (usbselective[6].indexOf("0x00000001") != -1) {
+            debug_log("USB Selective Suspend ENABLED on DC power ")
+            status.driver.powersettings.usbselectiveDC = true;
+          }
+        });
+        usbsetting.on('exit', function(code) {
+          debug_log('powercfg /q exited with exit code ' + code);
+          setTimeout(function() {
+            debug_log(status.driver.powersettings.usbselectiveDC, status.driver.powersettings.usbselectiveAC)
+          }, 100);
+        })
+      }
+    });
+    //  end USB Selective Suspend
+  }
+}
+
+
+var oldiplist;
+var oldpinslist;
+const iconPath = path.join(__dirname, 'app/icon.png');
+const iconNoComm = path.join(__dirname, 'app/icon-notconnected.png');
+const iconPlay = path.join(__dirname, 'app/icon-play.png');
+const iconStop = path.join(__dirname, 'app/icon-stop.png');
+const iconPause = path.join(__dirname, 'app/icon-pause.png');
+const iconAlarm = path.join(__dirname, 'app/icon-bell.png');
+
+var iosocket;
+var lastCommand = false
+var gcodeQueue = [];
+var queuePointer = 0;
+var statusLoop;
+var frontEndUpdateLoop, sysinfoUpdateLoop
+
+var queueCounter;
+var listPortsLoop;
+
+var GRBL_RX_BUFFER_SIZE = 127; // 128 characters
+var GRBLHAL_RX_BUFFER_SIZE = 1023; // 128 characters
+var sentBuffer = [];
+
+var xPos = 0.00;
+var yPos = 0.00;
+var zPos = 0.00;
+var aPos = 0.00;
+var xOffset = 0.00;
+var yOffset = 0.00;
+var zOffset = 0.00;
+var aOffset = 0.00;
+
+
+var feedOverride = 100,
+  spindleOverride = 100;
+
+
+//regex to identify MD5hash on sdupload later
+var re = new RegExp("^[a-f0-9]{32}");
+
+var status = {
+  login: false,
+  driver: {
+    version: require('./package').version,
+    ipaddress: ip.address(),
+    operatingsystem: false,
+    powersettings: {
+      usbselectiveAC: null,
+      usbselectiveDC: null
+    },
+  },
+  machine: {
+    name: '',
+    has4thAxis: false,
+    inputs: [],
+    overrides: {
+      feedOverride: 100, //
+      spindleOverride: 100, //
+      realFeed: 0, //
+      realSpindle: 0 //
+    },
+    //
+    tool: {
+      nexttool: {
+        number: 0,
+        line: ""
+      }
+    },
+    modals: {
+      //motionmode: "G0", // G0, G1, G2, G3, G38.2, G38.3, G38.4, G38.5, G80
+      coordinatesys: "G54", // G54, G55, G56, G57, G58, G59
+      plane: "G17", // G17, G18, G19
+      distancemode: "G90", // G90, G91
+      arcdistmode: "G91.1", // G91.1
+      feedratemode: "G94", // G93, G94
+      unitsmode: "G21", // G20, G21
+      radiuscomp: "G40", // G40
+      tlomode: "G49", // G43.1, G49
+      // programmode: "M0", // M0, M1, M2, M30
+      spindlestate: "M5", // M3, M4, M5
+      coolantstate: "M9", // M7, M8, M9
+      homedRecently: false
+      // tool: "0",
+      // spindle: "0",
+      // feedrate: "0"
+    },
+    probe: {
+      x: 0.00,
+      y: 0.00,
+      z: 0.00,
+      state: -1
+    },
+    position: {
+      work: {
+        x: 0,
+        y: 0,
+        z: 0,
+        a: 0,
+        e: 0
+      },
+      offset: {
+        x: 0,
+        y: 0,
+        z: 0,
+        a: 0,
+        e: 0
+      }
+
+    },
+    firmware: {
+      type: "",
+      platform: "",
+      version: "",
+      date: "",
+      buffer: [],
+      features: [],
+      blockBufferSize: 0,
+      rxBufferSize: 0,
+    },
+  },
+  comms: {
+    connectionStatus: 0, //0 = not connected, 1 = opening, 2 = connected, 3 = playing, 4 = paused, 5 = alarm, 6 = firmware upgrade
+    runStatus: "Pending", // 0 = init, 1 = idle, 2 = alarm, 3 = stop, 4 = run, etc?
+    queue: 0,
+    blocked: false,
+    paused: false,
+    controllerBuffer: 0, // Seems like you are tracking available buffer?  Maybe nice to have in frontend?
+    interfaces: {
+      type: "",
+      ports: "",
+      networkDevices: [],
+      activePort: "" // or activeIP in the case of wifi/telnet?
+    },
+    alarm: ""
+  },
+  interface: {
+    diskdrive: false,
+      firmware: {
+        availVersion: "",
+        installedVersion: "",
+      },
+      connected: false
+  }
+};
+
+
+async function findPorts() {
+  const ports = await SerialPort.list()
+  // console.log(ports)
+  status.comms.interfaces.ports = ports;
+  for (i = 0; i < status.comms.interfaces.ports.length; i++) {
+    var data = friendlyPort(status.comms.interfaces.ports[i])
+    status.comms.interfaces.ports[i].img = data.img;
+    status.comms.interfaces.ports[i].note = data.note;
+  }
+}
+findPorts()
+
+// async function findDisks() {
+//   const drives = await drivelist.list();
+//   status.interface.diskdrives = drives;
+// } // removed in 1.0.350 due to Drivelist stability issues
+
+var PortCheckinterval = setInterval(function() {
+  if (status.comms.connectionStatus == 0) {
+    findPorts();
+  }
+  //findDisks(); // removed in 1.0.350 due to Drivelist stability issues
+}, 1000);
+
+// var telnetCheckinterval = setInterval(function() {
+//   if (status.comms.connectionStatus == 0) {
+//     scanForTelnetDevices();
+//   }
+// }, 30000);
+// scanForTelnetDevices();
+
+checkPowerSettings()
+
+// JSON API
+app.get('/api/version', (req, res) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+  data = {
+    "application": "OMD",
+    "version": require('./package').version,
+    "ipaddress": ip.address() + ":" + config.webPort
+  }
+  res.send(JSON.stringify(data), null, 2);
+})
+
+app.get('/activate', (req, res) => {
+  debug_log(req.hostname)
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+  res.send('Host: ' + req.hostname + ' asked to activate OpenBuilds CONTROL v' + require('./package').version);
+  showJogWindow()
+  setTimeout(function() {
+    io.sockets.emit('activate', req.hostname);
+  }, 500);
+})
+
+// Upload
+app.get('/upload', (req, res) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+  res.sendFile(__dirname + '/app/upload.html');
+})
+
+app.get('/gcode', (req, res) => {
+  if (uploadedgcode.indexOf('$') != 0) { // Ignore grblSettings jobs
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+    res.send(uploadedgcode);
+  }
+})
+
+app.get('/workspace', (req, res) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+  res.send(uploadedworkspace);
+})
+
+// http-post version of runJob
+
+
+app.post('/runjob', (req, res) => {
+  // 'firmwareBin' is the name of our file input field in the HTML form
+  let upload = multer({
+    storage: storage
+  }).single('file');
+
+  upload(req, res, function(err) {
+    // req.file contains information of uploaded file
+    // req.body contains information of text fields, if there were any
+    if (err instanceof multer.MulterError) {
+      return res.send(err);
+    } else if (err) {
+      return res.send(err);
+    }
+    fs.readFile(req.file.path, 'utf8', function(err, data) {
+      if (err) {
+        return console.log(err);
+      }
+      var object = {
+        isJob: true,
+        //completedMsg: "",
+        data: data,
+        // Per-file banks (index-v16): the frontend appends the loaded
+        // file's real name + size to the form; until now /runjob dropped
+        // them and every bank was captured under the fallback name "job".
+        fileName: (req.body && req.body.fileName) ? String(req.body.fileName) : undefined,
+        fileSize: (req.body && req.body.fileSize) ? parseInt(req.body.fileSize, 10) : undefined,
+      }
+      runJob(object)
+    });
+    res.send(`Running ` + req.file.path);
+
+  });
+});
+
+
+// File Post
+app.post('/upload', function(req, res) {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
+  //debug_log(req)
+  uploadprogress = 0
+  var form = new formidable.IncomingForm();
+  form.maxFileSize = 300 * 1024 * 1024;
+  form.parse(req, function(err, fields, files) {
+    // debug_log(files);
+  });
+
+  form.on('fileBegin', function(name, file) {
+    debug_log(JSON.stringify(name));
+    debug_log(JSON.stringify(file));
+    debug_log('Uploading ' + file.filepath);
+  });
+
+  form.on('progress', function(bytesReceived, bytesExpected) {
+    uploadprogress = parseInt(((bytesReceived * 100) / bytesExpected).toFixed(0));
+    if (uploadprogress != lastsentuploadprogress) {
+      lastsentuploadprogress = uploadprogress;
+    }
+    debug_log('Progress ' + uploadprogress + "% / " + bytesReceived + "b");
+
+  });
+
+  form.on('file', function(name, file) {
+    debug_log('Uploaded ' + file.filepath);
+    showJogWindow()
+    readFile(file.filepath)
+  });
+
+  form.on('aborted', function() {
+    // Emitted when the request was aborted by the user. Right now this can be due to a 'timeout' or 'close' event on the socket. After this event is emitted, an error event will follow. In the future there will be a separate 'timeout' event (needs a change in the node core).
+  });
+
+  form.on('end', function() {
+    //Emitted when the entire request has been received, and all contained files have finished flushing to disk. This is a great place for you to send your response.
+    res.end();
+
+  });
+
+  res.sendFile(__dirname + '/app/upload.html');
+});
+
+app.on('certificate-error', function(event, webContents, url, error,
+  certificate, callback) {
+  event.preventDefault();
+  callback(true);
+});
+
+io.on("connection", function(socket) {
+
+  debug_log("New IO Connection ");
+
+  io.sockets.emit("sysinfo", systemInformation);
+
+  iosocket = socket;
+
+  if (status.machine.firmware.type == 'grbl') {
+    debug_log("Is Grbl");
+    debug_log("Emit Grbl: 1");
+    io.sockets.emit('grbl', status.machine.firmware)
+  }
+
+  // Global Update loop
+  clearInterval(frontEndUpdateLoop);
+  frontEndUpdateLoop = setInterval(function() {
+    resumeRestoreAvailability();
+    io.sockets.emit("status", status);
+  }, 100);
+
+  clearInterval(sysinfoUpdateLoop);
+  sysinfoUpdateLoop = setInterval(function() {
+    io.sockets.emit("sysinfo", systemInformation);
+  }, 1000 * 60);
+
+  socket.on("scannetwork", function(data) {
+    scanForTelnetDevices(data)
+  })
+
+  socket.on("openFile", function(data) {
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openFile']
+    }).then(result => {
+      console.log(result.canceled)
+      console.log(result.filePaths)
+      var openFilePath = result.filePaths[0];
+      if (openFilePath !== "") {
+        debug_log("path" + openFilePath);
+        readFile(openFilePath);
+      }
+
+    }).catch(err => {
+      console.log(err)
+    })
+  })
+
+  socket.on("openInterfaceDir", function(data) {
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openDirectory'],
+      title: "Select the USB Flashdrive you want to use with Interface"
+    }).then(result => {
+      console.log(result.canceled)
+      console.log(result.filePaths)
+      io.sockets.emit("interfaceDrive", result.filePaths[0]);
+      status.interface.diskdrive = result.filePaths[0]
+    }).catch(err => {
+      console.log(err)
+    })
+  })
+
+  socket.on("openbuilds", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://www.openbuilds.com')
+  });
+
+  socket.on("openbuildspartstore", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://www.openbuildspartstore.com')
+  });
+
+  socket.on("carveco", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://carveco.com/carveco-software-range/?ref=openbuilds')
+  });
+
+  socket.on("fabber", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://www.getfabber.com/openbuilds?ref=OpenBuilds')
+  });
+
+  socket.on("lightburn", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://openbuildspartstore.com/lightburn/')
+  });
+
+  socket.on("vectric", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://openbuildspartstore.com/vectric/')
+  });
+
+  socket.on("opencam", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://cam.openbuilds.com')
+  });
+
+  socket.on("opendocs", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://docs.openbuilds.com/')
+  });
+
+  socket.on("openforum", function(data) {
+    const {
+      shell
+    } = require('electron')
+    shell.openExternal('https://openbuilds.com/threads/openbuilds-control-software.13121/')
+  });
+
+  socket.on("gpuinfo", function(data) {
+    // GPU
+    var gpuInfoWindow = new BrowserWindow({
+      // 1366 * 768 == minimum to cater for
+      width: 800,
+      height: 800,
+      fullscreen: false,
+      center: true,
+      resizable: true,
+      maximizable: true,
+      title: "OpenBuilds CONTROL: Chromium's GPU Report",
+      frame: true,
+      autoHideMenuBar: true,
+      //icon: '/app/favicon.png',
+      icon: nativeImage.createFromPath(
+        path.join(__dirname, "/app/favicon.png")
+      ),
+      webgl: true,
+      experimentalFeatures: true,
+      experimentalCanvasFeatures: true,
+      offscreen: true,
+      backgroundColor: "#fff"
+    });
+    gpuInfoWindow.loadURL("chrome://gpu");
+
+    gpuInfoWindow.once('ready-to-show', () => {
+      gpuInfoWindow.show()
+      gpuInfoWindow.setAlwaysOnTop(true);
+      gpuInfoWindow.focus();
+      gpuInfoWindow.setAlwaysOnTop(false);
+    })
+  });
+
+  socket.on("minimisetotray", function(data) {
+    jogWindow.hide();
+  });
+
+  socket.on("minimize", function(data) {
+    jogWindow.minimize();
+  });
+
+  socket.on("maximize", function(data) {
+    if (jogWindow.isFullScreen()) {
+      jogWindow.setFullScreen(false);
+    }
+    if (jogWindow.isMaximized()) {
+      jogWindow.unmaximize();
+    } else {
+      jogWindow.maximize();
+    }
+  });
+
+  socket.on("fullscreen", function(data) {
+    if (jogWindow.isFullScreen()) {
+      jogWindow.setFullScreen(false);
+    } else {
+      jogWindow.setFullScreen(true);
+    }
+  });
+
+  socket.on("quit", function(data) {
+    if (appIcon) {
+      appIcon.destroy();
+    }
+    electronApp.exit(0);
+  });
+
+  socket.on("applyUpdate", function(data) {
+    autoUpdater.quitAndInstall();
+  })
+
+  socket.on("downloadUpdate", function(data) {
+    if (!updateIsDownloading) {
+      if (typeof autoUpdater !== 'undefined') {
+        autoUpdater.checkForUpdates();
+      } else {
+        debug_log("autoUpdater not found")
+      }
+    }
+  })
+
+  socket.on("flashGrbl", function(data) {
+
+    var port = data.port;
+    var firmwareImagePath = data.file;
+    var customImg = data.customImg
+    console.log(__dirname, file, data.file)
+    if (customImg) {
+      var firmwarePath = data.file
+    } else {
+      var firmwarePath = path.join(__dirname, data.file)
+    }
+
+    console.log("-------------------------------------------")
+    console.log(firmwarePath)
+    console.log("-------------------------------------------")
+
+    if (status.comms.connectionStatus > 0) {
+      debug_log('WARN: Closing Port ' + port);
+      stopPort();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+
+    function flashGrblCallback(debugString, port) {
+      debug_log(port, debugString);
+      var data = {
+        'port': port,
+        'string': debugString
+      }
+      io.sockets.emit("progStatus", data);
+    }
+
+    // setTimeout(function() {
+    //   var avrgirl = new Avrgirl({
+    //     board: board,
+    //     port: port,
+    //     debug: function(debugString) {
+    //       var port = this.connection.options.port;
+    //       flashGrblCallback(debugString, port)
+    //     }
+    //   });
+    //
+    //   debug_log(JSON.stringify(avrgirl));
+    //
+    //   status.comms.connectionStatus = 6;
+    //   avrgirl.flash(firmwarePath, function(error) {
+    //     if (error) {
+    //       console.error(error);
+    //       io.sockets.emit("progStatus", 'Flashing FAILED!');
+    //       status.comms.connectionStatus = 0;
+    //     } else {
+    //       console.info('done.');
+    //       io.sockets.emit("progStatus", 'Programmed Succesfully');
+    //       io.sockets.emit("progStatus", 'Please Reconnect');
+    //       status.comms.connectionStatus = 0;
+    //     }
+    //     status.comms.connectionStatus = 0;
+    //   });
+    // }, 1000)
+  })
+
+  socket.on("flashGrblHal", function(data) {
+    if (status.comms.connectionStatus > 0) {
+      debug_log('WARN: Closing Port ' + port);
+      stopPort();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+    console.log(JSON.stringify(data), null, 4);
+    flashGrblHal(data)
+  })
+
+  socket.on("flashInterface", function(data) {
+    if (status.comms.connectionStatus > 0) {
+      debug_log('WARN: Closing Port ' + port);
+      stopPort();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+    flashInterface(data)
+  })
+
+  socket.on("flashBLOX", function(data) {
+    if (status.comms.connectionStatus > 0) {
+      debug_log('WARN: Closing Port ' + port);
+      stopPort();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+    flashBLOX(data)
+  })
+
+  socket.on("writeInterfaceUsbDrive", function(data) {
+
+    debug_log(data)
+    //data.drive = mountpoint dest
+    //data.controller = type of controller
+    if (data.controller == "blackbox4x" || data.controller == "genericgrbl") {
+      var probesrc = path.join(__dirname, './app/wizards/interface/PROBE/');
+      var profilesrc = path.join(__dirname, './app/wizards/interface/PROFILESGRBL/');
+    } else if (data.controller == "blackboxx32" || data.controller == "genericgrblhal") {
+      var probesrc = path.join(__dirname, './app/wizards/interface/PROBE/');
+      var profilesrc = path.join(__dirname, './app/wizards/interface/PROFILESHAL/');
+    }
+
+    var probedest = path.join(data.drive, "/PROBE/");
+    var profiledest = path.join(data.drive, "/PROFILES/");
+
+    var ncp = require('ncp').ncp;
+    ncp.limit = 16;
+
+    var output = {
+      'command': 'Interface USB Drive',
+      'response': "Starting to copy data to " + data.drive,
+      'type': 'info'
+    }
+    io.sockets.emit('data', output);
+
+    var errorCount = 0;
+
+    if (data.ssid && data.psk) {
+
+
+      const folderPath = path.join(data.drive, "CONFIG");
+
+      // Create the subfolder if it doesn't exist and then write the file
+      fs.mkdir(folderPath, {
+        recursive: true
+      }, (err) => {
+        if (err) {
+          var output = {
+            'command': 'Interface USB Drive',
+            'response': `Failed to create folder ${folderPath}! Error: ${err}`,
+            'type': 'error'
+          };
+          io.sockets.emit('data', output);
+        } else {
+          var fileContent = `${data.ssid}\n${data.psk}`;
+
+          fs.writeFile(path.join(folderPath, "wifi.cfg"), fileContent, (err) => {
+            if (err) {
+              errorCount++;
+              var output = {
+                'command': 'Interface USB Drive',
+                'response': `Failed to create Wifi Configuration file in ${folderPath}! Error: ${err}`,
+                'type': 'error'
+              };
+              io.sockets.emit('data', output);
+            } else {
+              var output = {
+                'command': 'Interface USB Drive',
+                'response': `Created Wifi Configuration file in ${folderPath} successfully!`,
+                'type': 'success'
+              };
+              io.sockets.emit('data', output);
+            }
+          });
+        }
+      });
+
+    }
+
+    ncp(probesrc, probedest, function(err) {
+      if (err) {
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Failed to copy PROBE macros to " + probedest + ":  " + JSON.stringify(err),
+          'type': 'error'
+        }
+        io.sockets.emit('data', output);
+        errorCount++
+      } else {
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Copied PROBE macros to " + probedest + " succesfully!",
+          'type': 'success'
+        }
+        io.sockets.emit('data', output);
+      }
+    });
+
+
+    ncp(profilesrc, profiledest, function(err) {
+      if (err) {
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Failed to copy MACHINE PROFILES to " + profiledest + ":  " + JSON.stringify(err),
+          'type': 'error'
+        }
+        io.sockets.emit('data', output);
+        errorCount++
+      } else {
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Copied MACHINE PROFILES to " + profiledest + " succesfully!",
+          'type': 'success'
+        }
+        io.sockets.emit('data', output);
+      }
+    });
+
+
+
+    setTimeout(function() {
+      if (errorCount == 0) {
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Finished copying supporting files to Drive " + data.drive,
+          'type': 'success'
+        }
+        io.sockets.emit('data', output);
+        var output = {
+          'command': 'Interface USB Drive',
+          'response': "Please Eject the drive (Safely Remove) and insert it into your Interface's USB port",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+      }
+    }, 500);
+  });
+
+  socket.on("connectTo", function(data) { // If a user picks a port to connect to, open a Node SerialPort Instance to it
+
+    if (status.comms.connectionStatus < 1) {
+
+      if (data.type == "usb") {
+        console.log("connect", "Connecting to " + data.port + " via " + data.type);
+
+
+        var allowRtsCts = false
+        var allowHupcl = false
+        if (process.platform == 'darwin') {
+          allowRtsCts = true // Fix for autoreset getting stuck on MacOS with Silabs Chip
+          allowHupcl = true // Fix for autoreset getting stuck on MacOS with Silabs Chip
+        }
+
+        port = new SerialPort({
+          path: data.port,
+          baudRate: parseInt(data.baud),
+          rtscts: allowRtsCts,
+          hupcl: allowHupcl // Don't set DTR - useful for X32 Reset
+        });
+      } else if (data.type == "telnet") {
+        console.log("connect", "Connecting to " + data.ip + " via " + data.type);
+        port = net.connect(23, data.ip);
+        port.isOpen = true;
+      }
+
+      const parser = port.pipe(new ReadlineParser({
+        delimiter: '\r\n'
+      }))
+
+
+      // port.on("data", function(data) {
+      //   console.log(data)
+      // })
+
+      port.on("error", function(err) {
+        if (err.message != "Port is not open") {
+          debug_log("Error: ", err.message);
+          var output = {
+            'command': '',
+            'response': "PORT ERROR: " + err.message,
+            'type': 'error'
+          }
+          io.sockets.emit('data', output);
+
+          if (status.comms.connectionStatus > 0) {
+            debug_log('WARN: Closing Port ' + port.path);
+            status.comms.connectionStatus = 0;
+            stopPort();
+          } else {
+            debug_log('ERROR: Machine connection not open!');
+          }
+        }
+
+      });
+
+
+      port.on("ready", function(e) {
+        portOpened(port, data)
+      });
+
+      port.on("open", function(e) {
+        portOpened(port, data)
+      });
+
+      port.on("close", function() { // open errors will be emitted as an error event
+        debug_log("PORT INFO: Port closed");
+        var output = {
+          'command': 'disconnect',
+          'response': "PORT INFO: Port closed",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+        status.comms.connectionStatus = 0;
+        stopPort() // also clear queues etc
+      }); // end port.onclose
+
+
+      function portOpened(port, data) {
+        // setup listeners first
+
+        parser.on("data", function(data) {
+          //console.log(data)
+          var command = sentBuffer[0];
+
+          if (command == "$CD" && data != "ok") {
+            fluidncConfig = fluidncConfig += data + "\n"
+          }
+
+          if (data.indexOf("<") != 0) {
+            debug_log('data:', data)
+          }
+
+          // Grbl $I parser
+          if (data.indexOf("[VER:") === 0) {
+            // Extracting the full version (1.1f)
+            const version = data.split(':')[1].split('.')[0] + '.' + data.split(':')[1].split('.')[1];
+            // Extracting the date (20240402)
+            const date = data.split(':')[1].split('.')[2];
+
+            status.machine.firmware.version = version;
+            status.machine.firmware.date = date;
+
+            io.sockets.emit("status", status);
+
+            status.machine.name = data.split(':')[2].split(']')[0].toLowerCase()
+            io.sockets.emit("machinename", data.split(':')[2].split(']')[0].toLowerCase());
+          }
+
+          if (data.indexOf("[OPT:") === 0) {
+
+            var startOpt = data.search(/opt:/i) + 4;
+            var grblOpt;
+            if (startOpt > 4) {
+              var grblOptLen = data.substr(startOpt).search(/]/);
+              grblOpts = data.substr(startOpt, grblOptLen).split(/,/);
+
+              status.machine.firmware.blockBufferSize = grblOpts[1];
+              status.machine.firmware.rxBufferSize = grblOpts[2];
+
+              var features = []
+
+              var i = grblOpts[0].length;
+              while (i--) {
+                features.push(grblOpts[0].charAt(i))
+                switch (grblOpts[0].charAt(i)) {
+                  case 'Q':
+                    debug_log('SPINDLE_IS_SERVO Enabled')
+                    //
+                    break;
+                  case 'V': //	Variable spindle enabled
+                    debug_log('Variable spindle enabled')
+                    //
+                    break;
+                  case 'N': //	Line numbers enabled
+                    debug_log('Line numbers enabled')
+                    //
+                    break;
+                  case 'M': //	Mist coolant enabled
+                    debug_log('Mist coolant enabled')
+                    //
+                    break;
+                  case 'C': //	CoreXY enabled
+                    debug_log('CoreXY enabled')
+                    //
+                    break;
+                  case 'P': //	Parking motion enabled
+                    debug_log('Parking motion enabled')
+                    //
+                    break;
+                  case 'Z': //	Homing force origin enabled
+                    debug_log('Homing force origin enabled')
+                    //
+                    break;
+                  case 'H': //	Homing single axis enabled
+                    debug_log('Homing single axis enabled')
+                    //
+                    break;
+                  case 'T': //	Two limit switches on axis enabled
+                    debug_log('Two limit switches on axis enabled')
+                    //
+                    break;
+                  case 'A': //	Allow feed rate overrides in probe cycles
+                    debug_log('Allow feed rate overrides in probe cycles')
+                    //
+                    break;
+                  case '$': //	Restore EEPROM $ settings disabled
+                    debug_log('Restore EEPROM $ settings disabled')
+                    //
+                    break;
+                  case '#': //	Restore EEPROM parameter data disabled
+                    debug_log('Restore EEPROM parameter data disabled')
+                    //
+                    break;
+                  case 'I': //	Build info write user string disabled
+                    debug_log('Build info write user string disabled')
+                    //
+                    break;
+                  case 'E': //	Force sync upon EEPROM write disabled
+                    debug_log('Force sync upon EEPROM write disabled')
+                    //
+                    break;
+                  case 'W': //	Force sync upon work coordinate offset change disabled
+                    debug_log('Force sync upon work coordinate offset change disabled')
+                    //
+                    break;
+                  case 'L': //	Homing init lock sets Grbl into an alarm state upon power up
+                    debug_log('Homing init lock sets Grbl into an alarm state upon power up')
+                    //
+                    break;
+                }
+              }
+              status.machine.firmware.features = features;
+              io.sockets.emit("features", features);
+            }
+          }
+
+          // [PRB:0.000,0.000,0.000:0]
+          //if (data.indexOf("[PRB:") === 0 && command != "$#" && command != undefined) {
+          if (data.indexOf("[PRB:") === 0) {
+            debug_log(data)
+            var prbLen = data.substr(5).search(/\]/);
+            var prbData = data.substr(5, prbLen).split(/,/);
+            var success = data.split(':')[2].split(']')[0];
+            status.machine.probe.x = prbData[0];
+            status.machine.probe.y = prbData[1];
+            status.machine.probe.z = prbData[2].split(':')[0];
+            status.machine.probe.state = success;
+            if (success > 0) {
+              var output = {
+                'command': '[ PROBE ]',
+                'response': "Probe Completed.",
+                'type': 'success'
+              }
+              io.sockets.emit('data', output);
+            } else {
+              var output = {
+                'command': '[ PROBE ]',
+                'response': "Probe move ERROR - probe did not make contact within specified distance",
+                'type': 'error'
+              }
+              io.sockets.emit('data', output);
+            }
+            io.sockets.emit('prbResult', status.machine.probe);
+          };
+
+          if (data.indexOf("[GC:") === 0) {
+            gotModals(data)
+          }
+
+          if (data.indexOf("[INTF:") === 0) {
+            var output = {
+              'command': 'connect',
+              'response': "Detected an OpenBuilds Interface on port " + port.path,
+              'type': 'success'
+            }
+            io.sockets.emit('data', output);
+            status.interface.connected = true;
+            if (data.split(":")[1].indexOf("ver") == 0) {
+              var installedVersion = parseFloat(data.split(":")[1].split("]")[0].split("-")[1])
+              status.interface.firmware.installedVersion = installedVersion
+              var output = {
+                'command': 'connect',
+                'response': "OpenBuilds Interface Firmware Version: v" + installedVersion,
+                'type': 'info'
+              }
+              io.sockets.emit('data', output);
+              if (installedVersion < status.interface.firmware.availVersion) {
+                var output = {
+                  'command': 'connect',
+                  'response': "OpenBuilds Interface Firmware OUTDATED: v" + installedVersion + " can be upgraded to v" + status.interface.firmware.availVersion,
+                  'type': 'error'
+                }
+                io.sockets.emit('data', output);
+                io.sockets.emit('interfaceOutdated', status);
+              }
+            }
+            io.sockets.emit("status", status);
+          }
+
+          // Machine Identification
+          if (data.indexOf("Grbl") === 0 || data.indexOf("[FIRMWARE:grblHAL]") === 0) { // Check if it's Grbl
+            debug_log(data)
+            status.comms.blocked = false;
+            if (data.indexOf("GrblHAL") === 0) {
+              status.machine.firmware.type = "grbl";
+              status.machine.firmware.platform = "grblHAL"
+              status.machine.firmware.version = data.substr(8, 4); // get version
+            } else if (data.indexOf("[FIRMWARE:grblHAL]") === 0) {
+              status.machine.firmware.type = "grbl";
+              status.machine.firmware.platform = "grblHAL"
+              // Parse version from seperate [VER:...] line not here for this response
+            } else if (data.indexOf("FluidNC") != -1) { // Grbl 3.6 [FluidNC v3.6.5 (wifi) '$' for help]
+              status.machine.firmware.type = "grbl";
+              status.machine.firmware.platform = "FluidNC"
+              status.machine.firmware.version = data.substr(19, 5); // get version
+            } else {
+              status.machine.firmware.type = "grbl";
+              status.machine.firmware.platform = "gnea"
+              status.machine.firmware.version = data.substr(5, 4); // get version
+            }
+            if (parseFloat(status.machine.firmware.version) < 1.1) { // If version is too old
+              if (status.machine.firmware.version.length < 3) {
+                debug_log('invalid version string, stay connected')
+              } else {
+                if (status.comms.connectionStatus > 0) {
+                  debug_log('WARN: Closing Port ' + port.path + " /  v" + parseFloat(status.machine.firmware.version));
+                  // stopPort();
+                } else {
+                  debug_log('ERROR: Machine connection not open!');
+                }
+                var output = {
+                  'command': command,
+                  'response': "Detected an unsupported version: Grbl " + status.machine.firmware.version + ". This is sadly outdated. Please upgrade to Grbl 1.1 or newer to use this software.  Go to http://github.com/gnea/grbl",
+                  'type': 'error'
+                }
+                io.sockets.emit('data', output);
+              }
+            }
+            // debug_log("GRBL detected");
+            // setTimeout(function() {
+            //   io.sockets.emit('grbl', status.machine.firmware)
+            //   //v1.0.318 - commented out as a test - too many normal alarms clear prematurely
+            //   //io.sockets.emit('errorsCleared', true);
+            // }, 600)
+            // // Start interval for status queries
+            // clearInterval(statusLoop);
+            // statusLoop = setInterval(function() {
+            //   if (status.comms.connectionStatus > 0) {
+            //     addQRealtime("?");
+            //   }
+            // }, 200);
+            status.machine.modals.homedRecently = false;
+          } else if (data.indexOf("LPC176") >= 0) { // LPC1768 or LPC1769 should be Smoothieware
+            status.comms.blocked = false;
+            debug_log("Smoothieware detected");
+            status.machine.firmware.type = "smoothie";
+            status.machine.firmware.version = data.substr(data.search(/version:/i) + 9).split(/,/);
+            status.machine.firmware.date = new Date(data.substr(data.search(/Build date:/i) + 12).split(/,/)).toDateString();
+            // Start interval for status queries
+            // statusLoop = setInterval(function() {
+            //   if (status.comms.connectionStatus > 0) {
+            //     addQRealtime("?");
+            //   }
+            // }, 200);
+            var output = {
+              'command': "FIRMWARE ERROR",
+              'response': "Detected an unsupported version: Smoothieware " + status.machine.firmware.version + ". This software no longer support Smoothieware. \nLuckilly there is an alternative firmware you can install on your controller to make it work with this software. Check out Grbl-LPC at https://github.com/cprezzi/grbl-LPC - Grbl-LPC is a Grbl port for controllers using the NXP LPC176x chips, for example Smoothieboards",
+              'type': 'error'
+            }
+            io.sockets.emit('data', output);
+            stopPort();
+          } // end of machine identification
+
+          // SBL TWEAK: learn the controller's report units from Grbl
+          // settings dumps ($$ is already requested on connect). $13=1
+          // means the controller reports positions in inches, not mm.
+          if (data.indexOf("$13=") === 0) {
+            status.machine.firmware.reportInches = (data.charAt(4) === "1");
+          }
+
+          // Machine Feedback: Position
+          if (data.indexOf("<") === 0) {
+            // debug_log(' Got statusReport (Grbl & Smoothieware)')
+            // statusfeedback func
+            parseFeedback(data)
+            if (command == "?") {
+              var output = {
+                'command': command,
+                'response': data,
+                'type': 'info'
+              }
+              // debug_log(output.response)
+              io.sockets.emit('data', output);
+            }
+
+            // debug_log(data)
+          } else if (data.indexOf("ok") === 0) { // Got an OK so we are clear to send
+            io.sockets.emit('ok', command); // added per #325
+            // debug_log("OK FOUND")
+            if (status.machine.firmware.type === "grbl") {
+              // debug_log('got OK from ' + command)
+              command = sentBuffer.shift();
+            }
+            if (command == "$CD") {
+              io.sockets.emit('fluidncConfig', fluidncConfig);
+            }
+            status.comms.blocked = false;
+            send1Q();
+          } else if (data.indexOf('ALARM') === 0) { //} || data.indexOf('HALTED') === 0) {
+            debug_log("ALARM:  " + data)
+            status.comms.connectionStatus = 5;
+            switch (status.machine.firmware.type) {
+              case 'grbl':
+                // sentBuffer.shift();
+                var alarmCode = parseInt(data.split(':')[1]);
+                debug_log('ALARM: ' + alarmCode + ' - ' + grblStrings.alarms(alarmCode));
+                status.comms.alarm = alarmCode + ' - ' + grblStrings.alarms(alarmCode)
+                if (alarmCode != 5) {
+                  io.sockets.emit("toastErrorAlarm", 'ALARM: ' + alarmCode + ' - ' + grblStrings.alarms(alarmCode) + " [ " + command + " ]")
+                }
+                var output = {
+                  'command': '',
+                  'response': 'ALARM: ' + alarmCode + ' - ' + grblStrings.alarms(alarmCode) + " [ " + command + " ]",
+                  'type': 'error'
+                }
+                io.sockets.emit('data', output);
+                break;
+            }
+            status.comms.connectionStatus = 5;
+          } else if (data.indexOf('WARNING: After HALT you should HOME as position is currently unknown') != -1) { //} || data.indexOf('HALTED') === 0) {
+            status.comms.connectionStatus = 2;
+          } else if (data.indexOf('Emergency Stop Requested') != -1) { //} || data.indexOf('HALTED') === 0) {
+            debug_log("Emergency Stop Requested")
+            status.comms.connectionStatus = 5;
+          } else if (data.indexOf('wait') === 0) { // Got wait from Repetier -> ignore
+            // do nothing
+          } else if (data.indexOf('error') === 0) { // Error received -> stay blocked stops queue
+            switch (status.machine.firmware.type) {
+              case 'grbl':
+                // sentBuffer.shift();
+                var errorCode = parseInt(data.split(':')[1]);
+
+                var lastAlarm = "";
+                if (errorCode == 9 && status.comms.connectionStatus == 5 && status.comms.alarm.length > 0) {
+                  lastAlarm = "<hr>This error may just be a symptom of an earlier event:<br> ALARM: " + status.comms.alarm
+                }
+                debug_log('error: ' + errorCode + ' - ' + grblStrings.errors(errorCode) + " [ " + command + " ]");
+                var output = {
+                  'command': '',
+                  'response': 'error: ' + errorCode + ' - ' + grblStrings.errors(errorCode) + " [ " + command + " ]" + lastAlarm,
+                  'type': 'error'
+                }
+                io.sockets.emit('data', output);
+                io.sockets.emit("toastError", 'error: ' + errorCode + ' - ' + grblStrings.errors(errorCode) + " [ " + command + " ]" + lastAlarm)
+                break;
+            }
+            debug_log("error;")
+            sentBuffer.shift();
+            status.comms.connectionStatus = 5;
+          } else if (data === ' ') {
+            // nothing
+          } else {
+            // do nothing with +data
+          }
+
+          if (data.indexOf("[MSG:Reset to continue]") === 0) {
+            switch (status.machine.firmware.type) {
+              case 'grbl':
+                debug_log("[MSG:Reset to continue] -> Sending Reset")
+                addQRealtime(String.fromCharCode(0x18)); // ctrl-x
+                break;
+            }
+          }
+
+
+          if (command) {
+            command = command.replace(/(\r\n|\n|\r)/gm, "");
+            // debug_log("CMD: " + command + " / DATA RECV: " + data.replace(/(\r\n|\n|\r)/gm, ""));
+
+            if (command != "?" && command != "M105" && data.length > 0 && data.indexOf('<') == -1) {
+              var string = "";
+              if (status.comms.sduploading) {
+                string += "SD: "
+              }
+              string += data //+ "  [ " + command + " ]"
+              var output = {
+                'command': command,
+                'response': string,
+                'type': 'info'
+              }
+              // debug_log(output.response)
+              io.sockets.emit('data', output);
+            }
+          } else {
+            if (data.indexOf("<") != 0) {
+              var output = {
+                'command': "",
+                'response': data,
+                'type': 'info'
+              }
+              io.sockets.emit('data', output);
+            }
+          }
+        }); // end of parser.on(data)
+
+        // Then try to connect
+        // set status
+        status.comms.connectionStatus = 1;
+
+        // Log attempt 1
+        debug_log("PORT INFO: Connected to " + port.path + " at " + port.baudRate);
+        var output = {
+          'command': 'connect',
+          'response': "PORT INFO: Port is now open: " + port.path + " - Attempting to detect Controller...",
+          'type': 'info'
+        }
+        console.log(port, friendlyPort(port));
+        io.sockets.emit('data', output);
+        // do attempt 1
+        addQRealtime("\n"); // this causes smoothie and grblHAL to send the welcome string
+
+        // log attempt 2
+        var output = {
+          'command': 'connect',
+          'response': "Attempting to detect Controller (1): (Autoreset)",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+
+        // do attempt 2 after 1 second
+        setTimeout(function() { //wait for controller to be ready
+          if (status.machine.firmware.type.length < 1) {
+            debug_log("Didnt detect firmware after AutoReset. Lets see if we have Grbl instance with a board that doesnt have AutoReset");
+            var output = {
+              'command': 'connect',
+              'response': "Attempting to detect Controller (2): (Ctrl+X)",
+              'type': 'info'
+            }
+            io.sockets.emit('data', output);
+            addQRealtime(String.fromCharCode(0x18)); // ctrl-x (needed for rx/tx connection)
+            debug_log("Sent: Ctrl+x");
+          }
+        }, config.grblWaitTime * 1000);
+
+        //do attempt 3 after 2 seconds Smoothie and soft-usb
+        setTimeout(function() { //wait for controller to be ready
+          if (status.machine.firmware.type.length < 1) {
+            debug_log("No firmware yet, probably not Grbl then. lets see if we have Smoothie?");
+            var output = {
+              'command': 'connect',
+              'response': "Attempting to detect Controller (3): (others)",
+              'type': 'info'
+            }
+            io.sockets.emit('data', output);
+            addQRealtime("version\n"); // Check if it's Smoothieware?
+            debug_log("Sent: version");
+          }
+        }, config.grblWaitTime * 2000);
+
+
+        // Not smoothie, maybe DTR
+        setTimeout(function() { //wait for controller to be ready
+          if (status.machine.firmware.type.length < 1) {
+            debug_log("Didnt detect firmware after AutoReset or Ctrl+X. Lets try toggling DTR");
+            var output = {
+              'command': 'connect',
+              'response': "Attempting to detect Controller (4): (DTR Enable)",
+              'type': 'info'
+            }
+            io.sockets.emit('data', output);
+
+            // toggle DTR on
+            port.set({
+              "dtr": true
+            }, console.log("Set DTR"));
+
+            // then try Ctrl+X again
+            setTimeout(function() {
+
+              setTimeout(function() {
+                addQRealtime(String.fromCharCode(0x18)); // ctrl-x (needed for rx/tx connection)
+              }, 100);
+
+              addQRealtime(String.fromCharCode(0x18)); // ctrl-x (needed for rx/tx connection)
+              debug_log("Sent: Ctrl+x after DTR toggle");
+
+              // port.set({
+              //   "dtr": false
+              // }, console.log("Set DTR"));
+            }, 100);
+          }
+
+          // port.set({ // toggle Off again else grbl on Uno gets stuck
+          //   "dtr": false
+          // }, console.log("Set DTR"));
+        }, config.grblWaitTime * 3000);
+
+
+        setTimeout(function() {
+          // Close port if we don't detect supported firmware after 2s.
+          if (status.machine.firmware.type.length < 1) {
+            debug_log("No supported firmware detected. Closing port " + port.path);
+            if (status.interface.connected) {
+              var output = {
+                'command': 'connect',
+                'response': `ERROR!:  Connection established to INTERFACE, but no response from Grbl on the upstream controller. See https://docs.openbuilds.com/interface for more details. Closing port ` + port.path,
+                'type': 'error'
+              }
+            } else {
+              var output = {
+                'command': 'connect',
+                'response': `ERROR!:  No Response from Controller - See https://docs.openbuilds.com/doku.php?id=docs:blackbox:faq-usb-connection-failed for troubleshooting information. Closing port ` + port.path,
+                'type': 'error'
+              }
+            }
+            io.sockets.emit('data', output);
+            stopPort();
+          } else {
+
+            if (status.machine.firmware.type === "grbl") {
+              debug_log("GRBL detected");
+              var output = {
+                'command': 'connect',
+                'response': "Detecting Firmware: Detected Grbl Succesfully",
+                'type': 'info'
+              }
+
+              setTimeout(function() {
+                io.sockets.emit('grbl', status.machine.firmware)
+                //v1.0.318 - commented out as a test - too many normal alarms clear prematurely
+                //io.sockets.emit('errorsCleared', true);
+              }, 100)
+              // Start interval for status queries
+              clearInterval(statusLoop);
+              statusLoop = setInterval(function() {
+                if (status.comms.connectionStatus > 0) {
+                  addQRealtime("?");
+                }
+              }, 200);
+              status.machine.modals.homedRecently = false;
+            }
+
+            if (data.type == "usb") {
+              var output = {
+                'command': 'connect',
+                'response': "Firmware Detected:  " + status.machine.firmware.platform + " version " + status.machine.firmware.version + " dated " + status.machine.firmware.date + " on " + port.path,
+                'type': 'success'
+              }
+            } else if (data.type = "telnet") {
+              var output = {
+                'command': 'connect',
+                'response': "Firmware Detected:  " + status.machine.firmware.platform + " version " + status.machine.firmware.version + " dated " + status.machine.firmware.date + " on " + data.ip,
+                'type': 'success'
+              }
+            }
+            io.sockets.emit('data', output);
+          }
+        }, config.grblWaitTime * 4000);
+
+
+
+        status.comms.connectionStatus = 2;
+        if (data.type == "usb") {
+          status.comms.interfaces.activePort = port.path;
+          status.comms.interfaces.type = data.type
+          status.comms.interfaces.activeBaud = port.baudRate;
+        } else if (data.type = "telnet") {
+          status.comms.interfaces.activePort = data.ip;
+          status.comms.interfaces.type = data.type
+          status.comms.interfaces.activeBaud = "net";
+        }
+      }
+
+
+    }
+  });
+
+  socket.on('saveToSd', function(datapack) {
+    saveToSd(datapack);
+  });
+
+
+  socket.on('setqueuePointer', function(data) {
+    debug_log('Setting queuePointer to ' + data)
+    queuePointer = data
+  });
+
+  socket.on('runJob', function(object) {
+    // debug_log(data)
+    runJob(object);
+  });
+
+  socket.on('resumeLastJob', function(data) {
+    // The Resume dialog may pass {lineNumber: N} when the operator typed a
+    // pickup line; a bare true / no payload resumes from the recorded stop.
+    // It also passes {fileName, fileSize} of the file loaded in the page so
+    // a legacy keyless bank can adopt its real identity (index-v16).
+    var requestedLine = null;
+    var adoptIdentity = null;
+    var override = false;
+    if (data && typeof data === 'object') {
+      if (data.lineNumber !== undefined && data.lineNumber !== null && data.lineNumber !== '') {
+        var parsedLine = parseInt(data.lineNumber, 10);
+        if (!isNaN(parsedLine)) {
+          requestedLine = parsedLine;
+        }
+      }
+      if (data.override === true) {
+        override = true;
+      }
+      if (data.fileName) {
+        var parsedSize = parseInt(data.fileSize, 10);
+        adoptIdentity = {
+          fileName: String(data.fileName),
+          fileSize: isNaN(parsedSize) ? null : parsedSize
+        };
+      }
+    }
+    resumeLastJob(requestedLine, adoptIdentity, override);
+  });
+
+  // Stopping point (index-v20, v2.0.2): the Resume dialog asks where
+  // the tool was at a given line of the banked queue.
+  socket.on('resumePointAtLine', function(data) {
+    var result;
+    try {
+      if (!resumeEngine) {
+        result = { error: 'resume engine unavailable' };
+      } else {
+        result = resumePointAtLine(resumeLoadQueueLinesCached(), data && data.line);
+      }
+    } catch (pointErr) {
+      result = { error: pointErr.message };
+    }
+    socket.emit('resumePointResult', result);
+  });
+
+  // Reverse lookup (index-v20, v2.0.2): the operator moved the
+  // carriage to where the cut visibly stopped; data is the live work
+  // position in mm. Answer with the line(s) whose endpoint matches.
+  socket.on('resumeFindLine', function(data) {
+    var result;
+    try {
+      if (!resumeEngine) {
+        result = { candidates: [], total: 0, error: 'resume engine unavailable' };
+      } else if (!data || typeof data.x !== 'number' || typeof data.y !== 'number') {
+        result = { candidates: [], total: 0, error: 'no position given' };
+      } else {
+        result = resumeFindLines(resumeLoadQueueLinesCached(), data);
+      }
+    } catch (findErr) {
+      result = { candidates: [], total: 0, error: findErr.message };
+    }
+    socket.emit('resumeFindLineResult', result);
+  });
+
+  // Per-file banks (index-v16): the frontend emits this when a loaded file
+  // has a bank on the shelf; the bank is promoted to the active bank so
+  // the standard Resume flow offers it.
+  socket.on('resumeSelectBank', function(data) {
+    if (data && typeof data === 'object' && data.fileName) {
+      var selSize = parseInt(data.fileSize, 10);
+      resumePromoteBank(resumeBankKey(String(data.fileName), isNaN(selSize) ? null : selSize));
+    }
+  });
+
+  // Per-file banks (index-v17): the Resume dialog's "This bank belongs
+  // to:" control emits this so a legacy bank with no file identity can
+  // be assigned one without resuming it first.
+  socket.on('resumeAssignBank', function(data) {
+    if (data && typeof data === 'object' && data.fileName) {
+      var assignSize = parseInt(data.fileSize, 10);
+      resumeAssignBankIdentity(String(data.fileName), isNaN(assignSize) ? null : assignSize);
+    }
+  });
+
+  socket.on('forceQueue', function(data) {
+    send1Q();
+  });
+
+  socket.on('serialInject', function(data) {
+    // Inject a live command into Serial stream in real-time (dev tool) even while a job is running, etc (straight Port.write from machineSend)
+    machineSend(data, true);
+  });
+
+  socket.on("dump", function(data) {
+    console.log(queuePointer);
+    console.log(gcodeQueue);
+    console.log(sentBuffer);
+  })
+
+  // SBL GUARD (index-v9, compat only since index-v16): the frontend used
+  // to ask before loading a different file over a banked interrupted job
+  // and emit this on a confirmed discard. Per-file banks replaced that
+  // prompt with automatic shelving, so nothing emits this anymore; the
+  // handler is kept so an older cached page cannot error against it.
+  socket.on('resumeDiscardBank', function() {
+    // Keep an in-flight async state write from resurrecting the bank.
+    resumeStateGeneration++;
+    resumeStateWritePending = null;
+    resumeLastBankedPointer = -1;
+    try {
+      // Restart Redesign (index-v18): backups go too, or the boot
+      // recovery would resurrect the discarded bank next launch.
+      resumeRemoveWithBackups(resumeStateFile);
+      resumeRemoveWithBackups(resumeQueueFile);
+    } catch (discardErr) {
+      debug_log('E-Stop Job Resume: bank discard failed: ' + discardErr.message);
+    }
+    resumeJobMeta = null;
+    status.comms.resumeAvailable = false;
+    status.comms.resumeFileName = null;
+    resumePublishRecovery();
+    debug_log('E-Stop Job Resume: bank discarded by user (new file loaded)');
+  });
+
+  // Restart Redesign (index-v18): the startup recovery prompt's
+  // Discard for a SHELVED bank (the active bank uses resumeDiscardBank).
+  socket.on('resumeDiscardBankByKey', function(data) {
+    if (data && typeof data === 'object' && data.fileKey) {
+      resumeRemoveBank(String(data.fileKey));
+      resumePublishRecovery();
+      debug_log('E-Stop Job Resume: shelved bank discarded by user (key ' + String(data.fileKey) + ')');
+    }
+  });
+
+  // Job log (Dennis, Dec 9 2026): at completion the program asks "Do
+  // you wish to save this for future reference?" — Yes lands here and
+  // pins the job's finished entry (with its total elapsed time) in
+  // job-log.json.
+  socket.on('jobLogSaveReference', function(data) {
+    try {
+      var entries = JSON.parse(fs.readFileSync(resumeJobLogFile, 'utf8'));
+      if (Array.isArray(entries)) {
+        for (var li = entries.length - 1; li >= 0; li--) {
+          if (entries[li].event === 'finished' && (!data || !data.fileName || entries[li].fileName === String(data.fileName).replace(/(\s\(resumed\))+$/, '') || entries[li].fileName === String(data.fileName || ''))) {
+            entries[li].saved = true;
+            entries[li].savedAt = new Date().toISOString();
+            break;
+          }
+        }
+        resumeWriteFileAtomic(resumeJobLogFile, JSON.stringify(entries, null, 1), true);
+        debug_log('Job log: reference saved for ' + ((data && data.fileName) || 'finished job'));
+      }
+    } catch (jobLogSaveErr) {
+      debug_log('Job log: save-reference failed: ' + jobLogSaveErr.message);
+    }
+  });
+
+  socket.on('runCommand', function(data) {
+    debug_log('Run Command (' + data.replace('\n', '|') + ')');
+    if (status.comms.connectionStatus > 0) {
+      if (data) {
+        data = data.split('\n');
+        for (var i = 0; i < data.length; i++) {
+          var line = data[i].split(';'); // Remove everything after ; = comment
+          var tosend = line[0].trim();
+          // SBL SHIELD (index-v8): never queue a malformed command. A NaN or
+          // undefined token (e.g. "$J=... FNaN" from a poisoned jog rate, or a
+          // bare "undefined" from a widget with missing state) makes Grbl
+          // throw error:2 and can lock the session into alarm-clearing loops.
+          // Drop the line and say so in the log instead.
+          if (tosend.length > 0 && /(^|[^A-Za-z])NaN([^A-Za-z]|$)|(^|[^A-Za-z])undefined([^A-Za-z]|$)/.test(tosend)) {
+            debug_log('BLOCKED malformed command (not sent): ' + tosend);
+            tosend = '';
+          }
+          if (tosend.length > 0) {
+            addQToEnd(tosend);
+          }
+        }
+        status.comms.runStatus = 'Running'
+        // debug_log('sending ' + JSON.stringify(gcodeQueue))
+        send1Q();
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('jog', function(data) {
+    debug_log('Jog ' + data);
+    if (status.comms.connectionStatus > 0) {
+      data = data.split(',');
+      var dir = data[0];
+      var dist = parseFloat(data[1]);
+      var feed;
+      if (data.length > 2) {
+        feed = parseInt(data[2]);
+        if (feed) {
+          feed = 'F' + feed;
+        }
+      }
+      if (dir && dist && feed) {
+        debug_log('Adding jog commands to queue. Firmw=' + status.machine.firmware.type + ', blocked=' + status.comms.blocked + ', paused=' + status.comms.paused + ', Q=' + gcodeQueue.length);
+        switch (status.machine.firmware.type) {
+          case 'grbl':
+            addQToEnd('$J=G91G21' + dir + dist + feed);
+            send1Q();
+            break;
+          default:
+            debug_log('ERROR: Unknown firmware!');
+            break;
+        }
+      } else {
+        debug_log('ERROR: Invalid params!');
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('jogXY', function(data) {
+    debug_log('Jog XY' + data);
+    if (status.comms.connectionStatus > 0) {
+      // var data = {
+      //   x: xincrement,
+      //   y: yincrement,
+      //   feed: feed
+      // }
+      var xincrement = parseFloat(data.x);
+      var yincrement = parseFloat(data.y);
+      var feed = parseFloat(data.feed)
+      if (feed) {
+        feed = 'F' + feed;
+      }
+
+      if (xincrement && yincrement && feed) {
+        debug_log('Adding jog commands to queue. blocked=' + status.comms.blocked + ', paused=' + status.comms.paused + ', Q=' + gcodeQueue.length);
+        switch (status.machine.firmware.type) {
+          case 'grbl':
+            addQToEnd('$J=G91G21X' + xincrement + " Y" + yincrement + " " + feed);
+            send1Q();
+            break;
+          default:
+            debug_log('ERROR: Unknown firmware!');
+            break;
+        }
+      } else {
+        debug_log('ERROR: Invalid params!');
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('jogTo', function(data) { // data = {x:xVal, y:yVal, z:zVal, mode:0(absulute)|1(relative), feed:fVal}
+    debug_log('JogTo ' + JSON.stringify(data));
+    if (status.comms.connectionStatus > 0) {
+      if (data.x !== undefined || data.y !== undefined || data.z !== undefined) {
+        var xVal = (data.x !== undefined ? 'X' + parseFloat(data.x) : '');
+        var yVal = (data.y !== undefined ? 'Y' + parseFloat(data.y) : '');
+        var zVal = (data.z !== undefined ? 'Z' + parseFloat(data.z) : '');
+        var mode = ((data.mode == 0) ? 0 : 1);
+        var feed = (data.feed !== undefined ? 'F' + parseInt(data.feed) : '');
+        debug_log('Adding jog commands to queue. blocked=' + status.comms.blocked + ', paused=' + status.comms.paused + ', Q=' + gcodeQueue.length);
+        switch (status.machine.firmware.type) {
+          case 'grbl':
+            addQToEnd('$J=G91G21' + mode + xVal + yVal + zVal + feed);
+            break;
+          default:
+            debug_log('ERROR: Unknown firmware!');
+            break;
+        }
+      } else {
+        debug_log('error Invalid params!');
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('setZero', function(data) {
+    debug_log('setZero(' + data + ')');
+    if (status.comms.connectionStatus > 0) {
+      switch (data) {
+        case 'x':
+          addQToEnd('G10 L20 P0 X0');
+          break;
+        case 'y':
+          addQToEnd('G10 L20 P0 Y0');
+          break;
+        case 'z':
+          addQToEnd('G10 L20 P0 Z0');
+          break;
+        case 'a':
+          addQToEnd('G10 L20 P0 A0');
+          break;
+        case 'all':
+          addQToEnd('G10 L20 P0 X0 Y0 Z0');
+          break;
+        case 'xyza':
+          addQToEnd('G10 L20 P0 X0 Y0 Z0 A0');
+          break;
+      }
+      send1Q();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('gotoZero', function(data) {
+    debug_log('gotoZero(' + data + ')');
+    if (status.comms.connectionStatus > 0) {
+      switch (data) {
+        case 'x':
+          addQToEnd('G0 X0');
+          break;
+        case 'y':
+          addQToEnd('G0 Y0');
+          break;
+        case 'z':
+          addQToEnd('G0 Z0');
+          break;
+        case 'a':
+          addQToEnd('G0 A0');
+          break;
+        case 'all':
+          addQToEnd('G0 X0 Y0 Z0');
+          break;
+        case 'xyza':
+          addQToEnd('G0 X0 Y0 Z0 A0');
+          break;
+      }
+      send1Q();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('setPosition', function(data) {
+    debug_log('setPosition(' + JSON.stringify(data) + ')');
+    if (status.comms.connectionStatus > 0) {
+      if (data.x !== undefined || data.y !== undefined || data.z !== undefined) {
+        var xVal = (data.x !== undefined ? 'X' + parseFloat(data.x) + ' ' : '');
+        var yVal = (data.y !== undefined ? 'Y' + parseFloat(data.y) + ' ' : '');
+        var zVal = (data.z !== undefined ? 'Z' + parseFloat(data.z) + ' ' : '');
+        var aVal = (data.a !== undefined ? 'A' + parseFloat(data.a) + ' ' : '');
+        addQToEnd('G10 L20 P0 ' + xVal + yVal + zVal + aVal);
+        send1Q();
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('probe', function(data) {
+    debug_log('probe(' + JSON.stringify(data) + ')');
+    if (status.comms.connectionStatus > 0) {
+      switch (status.machine.firmware.type) {
+        case 'grbl':
+          addQToEnd('G38.2 ' + data.direction + '-5 F1');
+          addQToEnd('G92 ' + data.direction + ' ' + data.probeOffset);
+          send1Q();
+          break;
+        default:
+          //not supported
+          debug_log('Command not supported by firmware!');
+          break;
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('feedOverride', function(data) {
+    debug_log(data)
+    if (status.comms.connectionStatus > 0) {
+      switch (status.machine.firmware.type) {
+        case 'grbl':
+          debug_log("current FRO = " + status.machine.overrides.feedOverride)
+          debug_log("requested FRO = " + data)
+          var curfro = parseInt(status.machine.overrides.feedOverride)
+          var reqfro = parseInt(data)
+          var delta;
+
+          if (reqfro == 100) {
+            addQRealtime(String.fromCharCode(0x90));
+          } else if (curfro < reqfro) {
+            // FRO Increase
+            delta = reqfro - curfro
+            debug_log("delta = " + delta)
+            var tens = Math.floor(delta / 10)
+
+            debug_log("need to send " + tens + " x10s increase")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(0x91));
+            // }
+            for (let i = 1; i < tens + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(0x91));
+                addQRealtime("?");
+              }, i * 50);
+            }
+
+            var ones = delta - (10 * tens);
+            debug_log("need to send " + ones + " x1s increase")
+            // for (i = 0; i < ones; i++) {
+            //   addQRealtime(String.fromCharCode(0x93));
+            // }
+            for (let i = 1; i < ones + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(0x93));
+                addQRealtime("?");
+              }, i * 50);
+            }
+          } else if (curfro > reqfro) {
+            // FRO Decrease
+            delta = curfro - reqfro
+            debug_log("delta = " + delta)
+
+            var tens = Math.floor(delta / 10)
+            debug_log("need to send " + tens + " x10s decrease")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(0x92));
+            // }
+            for (let i = 1; i < tens + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(0x92));
+                addQRealtime("?");
+              }, i * 50);
+            }
+
+            var ones = delta - (10 * tens);
+            debug_log("need to send " + ones + " x1s decrease")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(0x94));
+            // }
+            for (let i = 1; i < ones + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(0x94));
+                addQRealtime("?");
+              }, i * 50);
+            }
+          }
+          addQRealtime("?");
+          status.machine.overrides.feedOverride = parseInt(reqfro); // Set now, but will be overriden from feedback from Grbl itself in next queryloop
+          break;
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('spindleOverride', function(data) {
+    if (status.comms.connectionStatus > 0) {
+      switch (status.machine.firmware.type) {
+        case 'grbl':
+          debug_log("current SRO = " + status.machine.overrides.spindleOverride)
+          debug_log("requested SRO = " + data)
+          var cursro = parseInt(status.machine.overrides.spindleOverride)
+          var reqsro = parseInt(data)
+          var delta;
+
+          if (reqsro == 100) {
+            addQRealtime(String.fromCharCode(153));
+          } else if (cursro < reqsro) {
+            // FRO Increase
+            delta = reqsro - cursro
+            debug_log("delta = " + delta)
+            var tens = Math.floor(delta / 10)
+
+            debug_log("need to send " + tens + " x10s increase")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(154));
+            // }
+            for (let i = 1; i < tens + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(154));
+                addQRealtime("?");
+              }, i * 50);
+            }
+
+            var ones = delta - (10 * tens);
+            debug_log("need to send " + ones + " x1s increase")
+            // for (i = 0; i < ones; i++) {
+            //   addQRealtime(String.fromCharCode(156));
+            // }
+            for (let i = 1; i < ones + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(156));
+                addQRealtime("?");
+              }, i * 50);
+            }
+          } else if (cursro > reqsro) {
+            // FRO Decrease
+            delta = cursro - reqsro
+            debug_log("delta = " + delta)
+
+            var tens = Math.floor(delta / 10)
+            debug_log("need to send " + tens + " x10s decrease")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(155));
+            // }
+            for (let i = 1; i < tens + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(155));
+                addQRealtime("?");
+              }, i * 50);
+            }
+
+            var ones = delta - (10 * tens);
+            debug_log("need to send " + ones + " x1s decrease")
+            // for (i = 0; i < tens; i++) {
+            //   addQRealtime(String.fromCharCode(157));
+            // }
+            for (let i = 1; i < ones + 1; i++) {
+              setTimeout(function timer() {
+                addQRealtime(String.fromCharCode(157));
+                addQRealtime("?");
+              }, i * 50);
+            }
+          }
+          addQRealtime("?");
+          status.machine.overrides.spindleOverride = parseInt(reqsro); // Set now, but will be overriden from feedback from Grbl itself in next queryloop
+          break;
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('laserTest', function(data) { // Laser Test Fire
+    laserTest(data);
+  });
+
+  socket.on('pause', function() {
+    pause();
+  });
+
+  socket.on('resume', function() {
+    unpause();
+  });
+
+  socket.on('stop', function(data) {
+    stop(data);
+  });
+
+  socket.on('clearAlarm', function(data) { // Clear Alarm
+    if (status.comms.connectionStatus > 0) {
+      data = parseInt(data);
+      debug_log('Clearing Queue: Method ' + data);
+      switch (data) {
+        case 1:
+          debug_log('Clearing Lockout');
+          switch (status.machine.firmware.type) {
+            case 'grbl':
+              addQRealtime('$X\n');
+              debug_log('Sent: $X');
+              break;
+          }
+          debug_log('Resuming Queue Lockout');
+          var output = {
+            'command': '[clear alarm]',
+            'response': "Operator clicked Clear Alarm: Cleared Lockout",
+            'type': 'info'
+          }
+          io.sockets.emit('data', output);
+          break;
+        case 2:
+          resumeCaptureFinal(); // E-Stop Job Resume: bank the executed line count before the queue is dumped
+          debug_log('Emptying Queue');
+          status.comms.queue = 0
+          queuePointer = 0;
+          gcodeQueue.length = 0; // Dump the queue
+          sentBuffer.length = 0; // Dump bufferSizes
+          queuePointer = 0;
+          debug_log('Clearing Lockout');
+          switch (status.machine.firmware.type) {
+            case 'grbl':
+              clearInterval(queueCounter);
+              if (jogWindow) {
+                jogWindow.setProgressBar(0);
+              }
+              addQRealtime(String.fromCharCode(0x18)); // ctrl-x
+              setTimeout(function() {
+                addQRealtime('$X\n');
+                debug_log('Sent: $X');
+              }, 500);
+              status.comms.blocked = false;
+              status.comms.paused = false;
+              break;
+          }
+          var output = {
+            'command': '[clear alarm]',
+            'response': "Operator clicked Clear Alarm: Cleared Lockout and Emptied Queue",
+            'type': 'info'
+          }
+          io.sockets.emit('data', output);
+          break;
+      }
+      status.comms.runStatus = 'Stopped'
+      status.comms.connectionStatus = 2;
+      status.comms.alarm = "";
+      io.sockets.emit('errorsCleared', true);
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('resetMachine', function() {
+    if (status.comms.connectionStatus > 0) {
+      debug_log('Reset Machine');
+      switch (status.machine.firmware.type) {
+        case 'grbl':
+          addQRealtime(String.fromCharCode(0x18)); // ctrl-x
+          debug_log('Sent: Code(0x18)');
+          break;
+      }
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+  socket.on('closePort', function(data) { // Close machine port and dump queue
+    if (status.comms.connectionStatus > 0) {
+      debug_log('WARN: Closing Port ' + port.path);
+      stopPort();
+    } else {
+      debug_log('ERROR: Machine connection not open!');
+    }
+  });
+
+
+
+
+});
+
+function readFile(filePath) {
+  if (filePath) {
+    if (filePath.length > 1) {
+      var filename = path.parse(filePath)
+      filename = filename.name + filename.ext
+      debug_log('readfile: ' + filePath)
+      fs.readFile(filePath, 'utf8',
+        function(err, data) {
+          if (err) {
+            debug_log(err);
+            var output = {
+              'command': '',
+              'response': "ERROR: File Upload Failed"
+            }
+            uploadedgcode = "";
+          }
+          if (data) {
+            if (filePath.endsWith('.obc')) { // OpenBuildsCAM Workspace
+              uploadedworkspace = data;
+              const {
+                shell
+              } = require('electron')
+              shell.openExternal('https://cam.openbuilds.com')
+            } else { // GCODE
+              var payload = {
+                gcode: data,
+                filename: filename
+              }
+              io.sockets.emit('gcodeupload', payload);
+              uploadedgcode = data;
+              return data
+            }
+          }
+        });
+    }
+  }
+}
+
+function machineSend(gcode, realtime) {
+  debug_log("SENDING: " + gcode)
+  if (port.isOpen) {
+    if (realtime) {
+      // realtime commands doesnt count toward the queue, does not generate OK
+      port.write(gcode);
+    } else {
+      if (gcode.match(/T([\d.]+)/i)) {
+        var tool = parseFloat(RegExp.$1);
+        status.machine.tool.nexttool.number = tool
+        status.machine.tool.nexttool.line = gcode
+      }
+      var queueLeft = parseInt((gcodeQueue.length - queuePointer))
+      var queueTotal = parseInt(gcodeQueue.length)
+      // debug_log("Q: " + queueLeft)
+      var data = []
+      data.push(queueLeft);
+      data.push(queueTotal);
+      io.sockets.emit("queueCount", data);
+      // debug_log(gcode)
+      port.write(gcode);
+      debug_log("SENT: " + gcode)
+    }
+  } else {
+    debug_log("PORT NOT OPEN")
+  }
+}
+
+function runJob(object) {
+
+  // object = {
+  //   isJob: true,
+  //   completedMsg: "",
+  //   data: "",
+  // }
+
+  var data = object.data
+
+  // Duplicate-Job Guard (index-v19): checked BEFORE any state is
+  // mutated, so a refused submission leaves the active job completely
+  // untouched. Non-job submissions (macros, wizards) keep stock
+  // behavior and are not guarded.
+  if (object.isJob && typeof data === 'string') {
+    var dedup = jobContentSelfDuplicate(data);
+    if (dedup.doubled) {
+      var dedupMsg = 'WARNING: the submitted G-code ("' + (object.fileName || 'job') + '") contains the same content twice back-to-back - only ONE copy will be run.';
+      debug_log('[Duplicate-Job Guard] ' + dedupMsg);
+      resumeEmitInfo(dedupMsg);
+      data = dedup.data;
+      object.data = data;
+    }
+    var guardFp = jobContentFingerprint(data);
+    var guardRec = jobGuardCurrent();
+    var guardDecision = jobRunGuardDecision({
+      jobActive: !!guardRec && (status.comms.connectionStatus === 3 || gcodeQueue.length > 0),
+      activeHash: guardRec ? guardRec.hash : null,
+      incomingHash: guardFp.hash
+    });
+    if (guardDecision !== 'allow') {
+      var guardMsg = (guardDecision === 'block-duplicate')
+        ? 'Duplicate job blocked: "' + (object.fileName || (guardRec && guardRec.fileName) || 'job') + '" is already loaded and running - the same file was submitted again and was NOT added to the queue a second time.'
+        : 'Job start blocked: "' + (guardRec ? guardRec.fileName : 'another job') + '" is still running/queued. Stop it before starting "' + (object.fileName || 'a new job') + '" - nothing was added to the queue.';
+      debug_log('[Duplicate-Job Guard] ' + guardMsg);
+      resumeEmitInfo(guardMsg);
+      return;
+    }
+    object._guardFingerprint = guardFp;
+  }
+
+  jobStartTime = false;
+
+  if (object.isJob) {
+    if (data.length < 20000) {
+      uploadedgcode = data;
+    }
+    jobStartTime = new Date().getTime();
+  }
+
+  if (object.completedMsg) {
+    jobCompletedMsg = object.completedMsg
+  }
+
+
+  // debug_log('Run Job (' + data.length + ')');
+  if (status.comms.connectionStatus > 0) {
+    if (data) {
+      data = data.split('\n');
+      for (var i = 0; i < data.length; i++) {
+
+        var line = data[i].replace("%", "").split(';'); // Remove everything after ; = comment
+        var tosend = line[0].trim();
+        if (tosend.length > 0) {
+          addQToEnd(tosend);
+        }
+      }
+      if (i > 0) {
+        // Start interval for qCount messages to socket clients
+        queueCounter = setInterval(function() {
+          status.comms.queue = gcodeQueue.length - queuePointer
+          resumeCaptureProgress();
+          if (jogWindow) {
+            jogWindow.setProgressBar(queuePointer / gcodeQueue.length)
+          }
+        }, 500);
+        if (object.isJob) {
+          resumeCaptureStart(object);
+          if (object._guardFingerprint) {
+            jobGuardNoteStart(object._guardFingerprint, object.fileName);
+          }
+        }
+        send1Q(); // send first line
+        status.comms.connectionStatus = 3;
+      }
+
+    }
+  } else {
+    debug_log('ERROR: Machine connection not open!');
+  }
+}
+
+function stopPort() {
+  clearInterval(queueCounter);
+  clearInterval(statusLoop);
+  if (jogWindow) {
+    jogWindow.setProgressBar(0);
+  }
+  status.comms.interfaces.activePort = false;
+  status.comms.interfaces.activeBaud = false;
+  status.comms.connectionStatus = 0;
+  status.machine.firmware.type = "";
+  status.machine.firmware.version = ""; // get version
+  status.machine.firmware.date = "";
+  status.machine.firmware.buffer = "";
+  gcodeQueue.length = 0;
+  sentBuffer.length = 0; // dump bufferSizes
+  // port.drain(port.close());
+
+  if (status.comms.interfaces.type == "usb") {
+    if (port.isOpen) {
+      port.drain(port.close());
+    }
+  } else if (status.comms.interfaces.type == "telnet") {
+    if (port.isOpen) {
+      port.destroy();
+      port.isOpen = false;
+    }
+  }
+}
+
+// SBL TWEAK (D. Schall): some controllers (e.g. an Inventables X-Controller
+// that has been used with Easel) are set to report positions in inches
+// (Grbl $13=1). CONTROL's position math assumes status reports are always in
+// millimeters, so with such a controller the DRO ends up 25.4x too small in
+// inch mode. When $13=1 is detected (see the serial data handler below, which
+// watches the $$ settings dumps CONTROL already requests on connect), the
+// incoming report values are scaled back to millimeters here so that every
+// downstream calculation stays correct.
+function scaleReportToMm(values) {
+  // Only X/Y/Z (the first three values) are linear axes. A 4th (rotary) axis
+  // reports in degrees regardless of $13 and must not be scaled.
+  for (var i = 0; i < Math.min(3, values.length); i++) {
+    values[i] = (parseFloat(values[i]) * 25.4).toString();
+  }
+  return values;
+}
+
+function parseFeedback(data) {
+  //debug_log(data)
+  var state = data.substring(1, data.search(/(,|\|)/));
+  status.comms.runStatus = state
+  if (state == "Alarm") {
+    // debug_log("ALARM:  " + data)
+    status.comms.connectionStatus = 5;
+    switch (status.machine.firmware.type) {
+      case 'grbl':
+        //var alarmCode = parseInt(data.split(':')[1]);
+        debug_log('ALARM: ' + data);
+        //status.comms.alarm = alarmCode + ' - ' + grblStrings.alarms(alarmCode)
+        break;
+    }
+    status.comms.connectionStatus = 5;
+  } else if (state == "Hold:0") {
+    pause();
+  }
+  if (status.machine.firmware.type == "grbl") {
+    // Extract work offset (for Grbl > 1.1 only!)
+    var startWCO = data.search(/wco:/i) + 4;
+    var wco;
+    if (startWCO > 4) {
+      wco = data.replace(">", "").substr(startWCO).split(/,|\|/, 4);
+    }
+    if (Array.isArray(wco) && status.machine.firmware.reportInches) {
+      wco = scaleReportToMm(wco);
+    }
+    if (Array.isArray(wco)) {
+      xOffset = parseFloat(wco[0]).toFixed(config.posDecimals);
+      yOffset = parseFloat(wco[1]).toFixed(config.posDecimals);
+      zOffset = parseFloat(wco[2]).toFixed(config.posDecimals);
+      if (status.machine.has4thAxis) {
+        aOffset = parseFloat(wco[3]).toFixed(config.posDecimals);
+        status.machine.position.offset.x = parseFloat(xOffset);
+        status.machine.position.offset.y = parseFloat(yOffset);
+        status.machine.position.offset.z = parseFloat(zOffset);
+        status.machine.position.offset.a = parseFloat(aOffset);
+      } else {
+        status.machine.position.offset.x = parseFloat(xOffset);
+        status.machine.position.offset.y = parseFloat(yOffset);
+        status.machine.position.offset.z = parseFloat(zOffset);
+      }
+    }
+    // Extract wPos (for Grbl > 1.1 only!)
+    var startWPos = data.search(/wpos:/i) + 5;
+    var wPos;
+    if (startWPos > 5) {
+      var wPosLen = data.substr(startWPos).search(/>|\|/);
+      wPos = data.substr(startWPos, wPosLen).split(/,/);
+    }
+    var startMPos = data.search(/mpos:/i) + 5;
+    var mPos;
+    if (startMPos > 5) {
+      var mPosLen = data.substr(startMPos).search(/>|\|/);
+      mPos = data.substr(startMPos, mPosLen).split(/,/);
+    }
+    if (status.machine.firmware.reportInches) {
+      if (Array.isArray(wPos)) {
+        wPos = scaleReportToMm(wPos);
+      }
+      if (Array.isArray(mPos)) {
+        mPos = scaleReportToMm(mPos);
+      }
+    }
+    // If we got a WPOS
+    if (Array.isArray(wPos)) {
+      // debug_log('wpos')
+      if (xPos !== parseFloat(wPos[0]).toFixed(config.posDecimals)) {
+        xPos = parseFloat(wPos[0]).toFixed(config.posDecimals);
+      }
+      if (yPos !== parseFloat(wPos[1]).toFixed(config.posDecimals)) {
+        yPos = parseFloat(wPos[1]).toFixed(config.posDecimals);
+      }
+      if (zPos !== parseFloat(wPos[2]).toFixed(config.posDecimals)) {
+        zPos = parseFloat(wPos[2]).toFixed(config.posDecimals);
+      }
+      if (wPos.length > 3) {
+        if (aPos !== parseFloat(wPos[3]).toFixed(config.posDecimals)) {
+          aPos = parseFloat(wPos[3]).toFixed(config.posDecimals);
+          status.machine.has4thAxis = true;
+        }
+      } else {
+        status.machine.has4thAxis = false;
+      }
+      if (status.machine.has4thAxis) {
+        status.machine.position.work.x = parseFloat(xPos);
+        status.machine.position.work.y = parseFloat(yPos);
+        status.machine.position.work.z = parseFloat(zPos);
+        status.machine.position.work.a = parseFloat(aPos);
+      } else {
+        status.machine.position.work.x = parseFloat(xPos);
+        status.machine.position.work.y = parseFloat(yPos);
+        status.machine.position.work.z = parseFloat(zPos);
+      }
+      // end is WPOS
+    } else if (Array.isArray(mPos)) {
+      // debug_log('mpos', mPos)
+      if (xPos !== parseFloat(mPos[0]).toFixed(config.posDecimals)) {
+        xPos = parseFloat(mPos[0]).toFixed(config.posDecimals);
+      }
+      if (yPos !== parseFloat(mPos[1]).toFixed(config.posDecimals)) {
+        yPos = parseFloat(mPos[1]).toFixed(config.posDecimals);
+      }
+      if (zPos !== parseFloat(mPos[2]).toFixed(config.posDecimals)) {
+        zPos = parseFloat(mPos[2]).toFixed(config.posDecimals);
+      }
+      if (mPos.length > 3) {
+        if (aPos !== parseFloat(mPos[3]).toFixed(config.posDecimals)) {
+          aPos = parseFloat(mPos[3]).toFixed(config.posDecimals);
+          status.machine.has4thAxis = true;
+        }
+      } else {
+        status.machine.has4thAxis = false;
+      }
+      if (status.machine.has4thAxis) {
+        status.machine.position.work.x = parseFloat(parseFloat(xPos - status.machine.position.offset.x).toFixed(config.posDecimals));
+        status.machine.position.work.y = parseFloat(parseFloat(yPos - status.machine.position.offset.y).toFixed(config.posDecimals));
+        status.machine.position.work.z = parseFloat(parseFloat(zPos - status.machine.position.offset.z).toFixed(config.posDecimals));
+        status.machine.position.work.a = parseFloat(parseFloat(aPos - status.machine.position.offset.a).toFixed(config.posDecimals));
+      } else {
+        status.machine.position.work.x = parseFloat(parseFloat(xPos - status.machine.position.offset.x).toFixed(config.posDecimals));
+        status.machine.position.work.y = parseFloat(parseFloat(yPos - status.machine.position.offset.y).toFixed(config.posDecimals));
+        status.machine.position.work.z = parseFloat(parseFloat(zPos - status.machine.position.offset.z).toFixed(config.posDecimals));
+      }
+      // end if MPOS
+    }
+
+  }
+  // Extract override values (for Grbl > v1.1 only!)
+  var startOv = data.search(/ov:/i) + 3;
+  if (startOv > 3) {
+    var ov = data.replace(">", "").substr(startOv).split(/,|\|/, 3);
+    if (Array.isArray(ov)) {
+      if (ov[0]) {
+        status.machine.overrides.feedOverride = parseInt(ov[0]);
+      }
+      if (ov[1]) {
+        status.machine.overrides.rapidOverride = parseInt(ov[1]);
+      }
+      if (ov[2]) {
+        status.machine.overrides.spindleOverride = parseInt(ov[2]);
+      }
+    }
+  }
+  // Extract realtime Feed and Spindle (for Grbl > v1.1 only!)
+  var startFS = data.search(/\|FS:/i) + 4;
+  if (startFS > 4) {
+    var fs = data.replace(">", "").substr(startFS).split(/,|\|/);
+    if (Array.isArray(fs)) {
+      if (fs[0]) {
+        status.machine.overrides.realFeed = parseInt(fs[0]);
+        if (status.machine.firmware.reportInches) {
+          // $13=1 also reports feed in in/min; CONTROL stores it as mm/min
+          status.machine.overrides.realFeed = Math.round(status.machine.overrides.realFeed * 25.4);
+        }
+      }
+      if (fs[1]) {
+        status.machine.overrides.realSpindle = parseInt(fs[1]);
+      }
+    }
+  }
+
+  // extras realtime feed (if variable spindle is disabled)
+  var startF = data.search(/\|F:/i) + 3;
+  if (startF > 3) {
+    var f = data.replace(">", "").substr(startF).split(/,|\|/);
+    console.log(JSON.stringify(f, null, 4))
+    if (Array.isArray(f)) {
+      if (f[0]) {
+        status.machine.overrides.realFeed = parseInt(f[0]);
+        if (status.machine.firmware.reportInches) {
+          status.machine.overrides.realFeed = Math.round(status.machine.overrides.realFeed * 25.4);
+        }
+      }
+    }
+  }
+
+  // Extract Pin Data
+  var startPin = data.search(/Pn:/i) + 3;
+  if (startPin > 3) {
+    var pinsdata = data.replace(">", "").replace("\r", "").substr(startPin).split(/,|\|/, 1);
+    var pins = pinsdata[0].split('')
+    status.machine.inputs = pins;
+    if (!_.isEqual(pins, oldpinslist)) {
+      if (pins.includes('H') && !pins.includes('D')) {
+        // pause
+        pause();
+        var output = {
+          'command': '[external from hardware]',
+          'response': "OpenBuilds CONTROL received a FEEDHOLD notification from Grbl: This could be due to someone pressing the HOLD button (if connected)",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+      } // end if HOLD
+
+      if (pins.includes('D')) {
+        // pause
+        pause();
+      }
+
+      if (pins.includes('R')) {
+        // abort
+        stop(true);
+        var output = {
+          'command': '[external from hardware]',
+          'response': "OpenBuilds CONTROL received a RESET/ABORT notification from Grbl: This could be due to someone pressing the RESET/ABORT button (if connected)",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+      } // end if ABORT
+
+      if (pins.includes('S')) {
+        // abort
+        unpause();
+        var output = {
+          'command': '[external from hardware]',
+          'response': "OpenBuilds CONTROL received a CYCLESTART/RESUME notification from Grbl: This could be due to someone pressing the CYCLESTART/RESUME button (if connected)",
+          'type': 'info'
+        }
+        io.sockets.emit('data', output);
+      } // end if RESUME/START
+    }
+  } else {
+    status.machine.inputs = [];
+  }
+  oldpinslist = pins;
+  // Extract Buffer Data
+  var startBuf = data.search(/Bf:/i) + 3;
+  if (startBuf > 3) {
+    var buffer = data.replace(">", "").replace("\r", "").substr(startBuf).split(/,|\|/, 2);
+    // debug_log("BUF: " + JSON.stringify(buffer, null, 2));
+    status.machine.firmware.buffer = buffer;
+  } else {
+    status.machine.firmware.buffer = [];
+  }
+  // end statusreport
+}
+
+function gotModals(data) {
+  // as per https://github.com/gnea/grbl/wiki/Grbl-v1.1-Commands#g---view-gcode-parser-state
+  // The shown g-code are the current modal states of Grbl's g-code parser.
+  // This may not correlate to what is executing since there are usually
+  // several motions queued in the planner buffer.
+  // [GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0.0 S0]
+
+  // defaults
+
+  data = data.split(/:|\[|\]/)[2].split(" ")
+
+  for (i = 0; i < data.length; i++) {
+    // if (data[i] == "G0") {
+    //   status.machine.modals.motionmode = "G0";
+    // }
+    // if (data[i] == "G1") {
+    //   status.machine.modals.motionmode = "G1";
+    // }
+    // if (data[i] == "G2") {
+    //   status.machine.modals.motionmode = "G2";
+    // }
+    // if (data[i] == "G3") {
+    //   status.machine.modals.motionmode = "G3";
+    // }
+    // if (data[i] == "G38.2") {
+    //   status.machine.modals.motionmode = "G38.2";
+    // }
+    // if (data[i] == "G38.3") {
+    //   status.machine.modals.motionmode = "G38.3";
+    // }
+    // if (data[i] == "G38.4") {
+    //   status.machine.modals.motionmode = "G38.4";
+    // }
+    // if (data[i] == "G38.5") {
+    //   status.machine.modals.motionmode = "G38.5";
+    // }
+    // if (data[i] == "G80") {
+    //   status.machine.modals.motionmode = "G80";
+    // }
+
+    //   status.machine.modals.coordinatesys = "G54"; // G54, G55, G56, G57, G58, G59
+    if (data[i] == "G54") {
+      status.machine.modals.coordinatesys = "G54";
+    }
+    if (data[i] == "G55") {
+      status.machine.modals.coordinatesys = "G55";
+    }
+    if (data[i] == "G56") {
+      status.machine.modals.coordinatesys = "G56";
+    }
+    if (data[i] == "G57") {
+      status.machine.modals.coordinatesys = "G57";
+    }
+    if (data[i] == "G58") {
+      status.machine.modals.coordinatesys = "G58";
+    }
+    if (data[i] == "G59") {
+      status.machine.modals.coordinatesys = "G59";
+    }
+
+    //   status.machine.modals.plane = "G17"; // G17, G18, G19
+    if (data[i] == "G17") {
+      status.machine.modals.plane = "G17";
+    }
+    if (data[i] == "G18") {
+      status.machine.modals.plane = "G18";
+    }
+    if (data[i] == "G19") {
+      status.machine.modals.plane = "G19";
+    }
+
+    //   status.machine.modals.distancemode = "G90"; // G90, G91
+    if (data[i] == "G90") {
+      status.machine.modals.distancemode = "G90";
+    }
+    if (data[i] == "G91") {
+      status.machine.modals.distancemode = "G91";
+    }
+
+    //   status.machine.modals.arcdistmode = "G91.1"; // G91.1
+    if (data[i] == "G91.1") {
+      status.machine.modals.arcdistmode = "G91.1";
+    }
+
+    //   status.machine.modals.feedratemode = "G94"; // G93, G94
+    if (data[i] == "G93") {
+      status.machine.modals.feedratemode = "G93";
+    }
+    if (data[i] == "G94") {
+      status.machine.modals.feedratemode = "G94";
+    }
+
+    //   status.machine.modals.unitsmode = "G21"; // G20, G21
+    if (data[i] == "G20") {
+      status.machine.modals.unitsmode = "G20";
+    }
+    if (data[i] == "G21") {
+      status.machine.modals.unitsmode = "G21";
+    }
+
+    //   status.machine.modals.radiuscomp = "G40"; // G40
+    if (data[i] == "G40") {
+      status.machine.modals.radiuscomp = "G40";
+    }
+
+    //   status.machine.modals.tlomode = "G49"; // G43.1, G49
+    if (data[i] == "G49") {
+      status.machine.modals.tlomode = "G49";
+    }
+    if (data[i] == "G43.1") {
+      status.machine.modals.tlomode = "G43.1";
+    }
+
+    //   status.machine.modals.programmode = "M0"; // M0, M1, M2, M30
+    // if (data[i] == "M0") {
+    //   status.machine.modals.programmode = "M0";
+    // }
+    // if (data[i] == "M1") {
+    //   status.machine.modals.programmode = "M1";
+    // }
+    // if (data[i] == "M2") {
+    //   status.machine.modals.programmode = "M2";
+    // }
+    // if (data[i] == "M30") {
+    //   status.machine.modals.programmode = "M30";
+    // }
+
+    //   status.machine.modals.spindlestate = "M5"; // M3, M4, M5
+    if (data[i] == "M3") {
+      status.machine.modals.spindlestate = "M3";
+    }
+    if (data[i] == "M4") {
+      status.machine.modals.spindlestate = "M4";
+    }
+    if (data[i] == "M5") {
+      status.machine.modals.spindlestate = "M5";
+    }
+
+    //   status.machine.modals.coolantstate = "M9"; // M7, M8, M9
+    if (data[i] == "M7") {
+      status.machine.modals.coolantstate = "M7";
+    }
+    if (data[i] == "M8") {
+      status.machine.modals.coolantstate = "M8";
+    }
+    if (data[i] == "M9") {
+      status.machine.modals.coolantstate = "M9";
+    }
+
+    // //   status.machine.modals.tool = "0",
+    // if (data[i].indexOf("T") === 0) {
+    //   status.machine.modals.tool = parseFloat(data[i].substr(1))
+    // }
+    //
+    // //   status.machine.modals.spindle = "0"
+    // if (data[i].indexOf("S") === 0) {
+    //   status.machine.modals.spindle = parseFloat(data[i].substr(1))
+    // }
+    //
+    // //   status.machine.modals.feedrate = "0"
+    // if (data[i].indexOf("F") === 0) {
+    //   status.machine.modals.feedrate = parseFloat(data[i].substr(1))
+    // }
+  }
+} // end gotModals
+
+function laserTest(data) {
+  if (status.comms.connectionStatus > 0) {
+    data = data.split(',');
+    var power = parseFloat(data[0]);
+    var duration = parseInt(data[1]);
+    var maxS = parseFloat(data[2]);
+    if (power > 0) {
+      if (!laserTestOn) {
+        // laserTest is off
+        // debug_log('laserTest: ' + 'Power ' + power + ', Duration ' + duration + ', maxS ' + maxS);
+        if (duration >= 0) {
+          switch (status.machine.firmware.type) {
+            case 'grbl':
+              addQToEnd('G1F1');
+              addQToEnd('M3S' + parseInt(power * maxS / 100));
+              laserTestOn = true;
+              io.sockets.emit('laserTest', power);
+              if (duration > 0) {
+                addQToEnd('G4 P' + duration / 1000);
+                addQToEnd('M5S0');
+                laserTestOn = false;
+              }
+              send1Q();
+              break;
+          }
+        }
+      } else {
+        // debug_log('laserTest: ' + 'Power off');
+        switch (status.machine.firmware.type) {
+          case 'grbl':
+            addQToEnd('M5S0');
+            send1Q();
+            break;
+        }
+        laserTestOn = false;
+        io.sockets.emit('laserTest', 0);
+      }
+    }
+  } else {
+    debug_log('ERROR: Machine connection not open!');
+  }
+}
+
+// queue
+function BufferSpace(firmware) {
+  var total = 0;
+  var len = sentBuffer.length;
+  for (var i = 0; i < len; i++) {
+    total += sentBuffer[i].length;
+  }
+  if (firmware == "grbl") {
+    if (status.machine.firmware.rxBufferSize > 0) {
+      return (status.machine.firmware.rxBufferSize - 1) - total;
+    } else {
+      if (status.machine.firmware.platform == "grblHAL") {
+        return GRBLHAL_RX_BUFFER_SIZE - total;
+      } else {
+        return GRBL_RX_BUFFER_SIZE - total;
+      }
+    }
+
+  }
+}
+
+
+function send1Q() {
+  // console.time('send1Q');
+  var gcode;
+  var gcodeLen = 0;
+  var spaceLeft = 0;
+  if (status.comms.connectionStatus > 0) {
+    switch (status.machine.firmware.type) {
+      case 'grbl':
+        if ((gcodeQueue.length - queuePointer) > 0 && !status.comms.blocked && !status.comms.paused) {
+          spaceLeft = BufferSpace('grbl');
+
+          // Do we have enough space in the buffer?
+          if (gcodeQueue[queuePointer].length < spaceLeft) {
+            gcode = gcodeQueue[queuePointer];
+            queuePointer++;
+            sentBuffer.push(gcode);
+            machineSend(gcode + '\n', false);
+            // debug_log('Sent: ' + gcode + ' Q: ' + (gcodeQueue.length - queuePointer) + ' Bspace: ' + (spaceLeft - gcode.length - 1));
+          } else {
+            status.comms.blocked = true;
+          }
+        }
+        break;
+    }
+    if (queuePointer >= gcodeQueue.length) {
+      if (gcodeQueue.length > 1) {
+        var totalElapsedMs = resumeJobMeta ? resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()) : null;
+        var data = {
+          completed: true,
+          failed: false,
+          jobCompletedMsg: jobCompletedMsg,
+          jobStartTime: jobStartTime,
+          jobEndTime: new Date().getTime(),
+          totalElapsedMs: totalElapsedMs
+        }
+        io.sockets.emit('jobComplete', data);
+        if (resumeJobMeta) {
+          resumeJobLog('finished', {
+            fileName: resumeJobMeta.fileName,
+            fileKey: resumeJobMeta.fileKey,
+            fileSize: resumeJobMeta.fileSize,
+            total: resumeJobMeta.total,
+            executed: resumeJobMeta.total,
+            elapsedMs: totalElapsedMs
+          });
+        }
+        resumeCaptureClear(); // E-Stop Job Resume: job finished — nothing left to resume
+        jobGuardNoteEnd(); // Duplicate-Job Guard (index-v19): job done - the same file may be run again as a fresh job
+      } else {
+        var data = {
+          completed: true,
+          failed: true,
+          jobCompletedMsg: jobCompletedMsg,
+          jobStartTime: jobStartTime,
+          jobEndTime: new Date().getTime()
+        }
+        io.sockets.emit('jobComplete', data);
+      }
+      status.comms.connectionStatus = 2; // finished
+      clearInterval(queueCounter);
+      if (jogWindow) {
+        jogWindow.setProgressBar(0);
+      }
+      gcodeQueue.length = 0; // Dump the Queye
+      queuePointer = 0;
+      status.comms.connectionStatus = 2; // finished
+      jobCompletedMsg = ""
+      jobStartTime = false;
+    }
+  } else {
+    debug_log('Not Connected')
+  }
+  // console.timeEnd('send1Q');
+}
+
+var modalCommands = ['G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G17', 'G18', 'G19', 'G90', 'G91', 'G91.1', 'G93', 'G94', 'G20', 'G21', 'G40', 'G43.1', 'G49', 'M0', 'M1', 'M2', 'M30', 'M3', 'M4', 'M5', 'M7', 'M8', 'M9']
+var modalCommandsRegExp = new RegExp(modalCommands.join("|"));
+
+function addQToEnd(gcode) {
+  // debug_log('added ' + gcode)
+  gcodeQueue.push(gcode);
+  // if (gcode.indexOf("G54") != -1 || gcode.indexOf("G55") != -1 || gcode.indexOf("G56") != -1 || gcode.indexOf("G57") != -1 || gcode.indexOf("G58") != -1 || gcode.indexOf("G59") != -1) {
+  //   gcodeQueue.push("$G");
+  // }
+  var testGcode = gcode.toUpperCase()
+  if (testGcode.indexOf("$H") != -1) {
+    status.machine.modals.homedRecently = true;
+  }
+  if (testGcode == "$CD") {
+    fluidncConfig = ""; // empty string
+  }
+  if (!gcode.startsWith("$J=") && modalCommandsRegExp.test(testGcode)) {
+    gcodeQueue.push("$G");
+  }
+  if (gcode.match(/T([\d.]+)/i)) {
+    gcodeQueue.push("$G");
+  }
+
+
+}
+
+function addQToStart(gcode) {
+  gcodeQueue.unshift(gcode);
+}
+
+function addQRealtime(gcode) {
+  // realtime command skip the send1Q as it doesnt respond with an ok
+  machineSend(gcode, true);
+}
+
+function showJogWindow() {
+  if (jogWindow === null) {
+    createJogWindow();
+  }
+  jogWindow.show()
+  jogWindow.setAlwaysOnTop(true);
+  jogWindow.focus();
+  jogWindow.setAlwaysOnTop(false);
+}
+
+// Electron
+function isElectron() {
+  if (typeof window !== 'undefined' && window.process && window.process.type === 'renderer') {
+    return true;
+  }
+  if (typeof process !== 'undefined' && process.versions && !!process.versions.electron) {
+    return true;
+  }
+  return false;
+}
+
+if (isElectron()) {
+  const gotTheLock = electronApp.requestSingleInstanceLock()
+  var lauchGUI = true;
+  if (!gotTheLock) {
+    debug_log("Already running! Check the System Tray")
+    electronApp.exit(0);
+    electronApp.quit();
+  } else {
+    electronApp.on('second-instance', (event, commandLine, workingDirectory) => {
+      //Someone tried to run a second instance, we should focus our window.
+      // debug_log('SingleInstance')
+
+      function checkFileType(fileName) {
+        var fileNameLC = fileName.toLowerCase();
+        if (fileNameLC.endsWith('.obc') || fileName.endsWith('.gcode') || fileName.endsWith('.gc') || fileName.endsWith('.tap') || fileName.endsWith('.nc') || fileName.endsWith('.cnc')) {
+          return fileName;
+        }
+      }
+
+      debug_log(commandLine)
+      lauchGUI = true;
+
+      var openFilePath = commandLine.find(checkFileType);
+      if (openFilePath !== "") {
+        readFile(openFilePath);
+        if (openFilePath !== undefined) {
+          if (openFilePath.endsWith('.obc')) {
+            lauchGUI = false;
+          } else {
+            lauchGUI = true;
+          }
+        }
+      }
+
+      if (lauchGUI) {
+        showJogWindow()
+      }
+    })
+    // Create myWindow, load the rest of the app, etc...
+    electronApp.on('ready', () => {
+      // SBL (index-v14): show the GUI on every platform at launch.
+      // Upstream sat in the tray on Windows ("Don't show window - sit
+      // in Tray"), which Dennis experienced as "starts minimized"; a
+      // v10-era fix for this was clobbered by later version builds.
+      showJogWindow()
+    })
+  }
+
+  if (electronApp) {
+    // Module to create native browser window.
+
+    function createApp() {
+      createTrayIcon();
+      if (process.platform == 'darwin') {
+        debug_log("Creating MacOS Menu");
+        createMenu();
+        status.driver.operatingsystem = 'macos';
+      }
+      if (process.platform == 'win32' && process.argv.length >= 2) {
+        var openFilePath = process.argv[1];
+        if (openFilePath !== "") {
+          debug_log("path" + openFilePath);
+          readFile(openFilePath);
+        }
+        status.driver.operatingsystem = 'windows';
+      }
+
+      if (process.platform == 'darwin' || uploadedgcode.length > 1) {
+        showJogWindow()
+      }
+
+    }
+
+    function createMenu() {
+
+      var template = [{
+        label: "Application",
+        submenu: [{
+          label: "Quit",
+          accelerator: "Command+Q",
+          click: function() {
+            if (appIcon) {
+              appIcon.destroy();
+            }
+            electronApp.exit(0);
+          }
+        }]
+      }, {
+        label: "Edit",
+        submenu: [{
+            label: "Cut",
+            accelerator: "CmdOrCtrl+X",
+            selector: "cut:"
+          },
+          {
+            label: "Copy",
+            accelerator: "CmdOrCtrl+C",
+            selector: "copy:"
+          },
+          {
+            label: "Paste",
+            accelerator: "CmdOrCtrl+V",
+            selector: "paste:"
+          },
+          {
+            label: "Select All",
+            accelerator: "CmdOrCtrl+A",
+            selector: "selectAll:"
+          }
+        ]
+      }, {
+        label: "View",
+        submenu: [{
+            label: "Reload",
+            accelerator: "F5",
+            click: (item, focusedWindow) => {
+              if (focusedWindow) {
+                // on reload, start fresh and close any old
+                // open secondary windows
+                if (focusedWindow.id === 1) {
+                  BrowserWindow.getAllWindows().forEach(win => {
+                    if (win.id > 1) win.close();
+                  });
+                }
+                focusedWindow.reload();
+              }
+            }
+          },
+          {
+            label: "Toggle Dev Tools",
+            accelerator: "F12",
+            click: () => {
+              jogWindow.webContents.toggleDevTools();
+            }
+          }
+        ]
+      }];
+
+      Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    }
+
+    function createTrayIcon() {
+      if (process.platform !== 'darwin') {
+        appIcon = new Tray(
+          nativeImage.createFromPath(iconPath)
+        )
+        const contextMenu = Menu.buildFromTemplate([{
+          label: 'Open User Interface (GUI)',
+          click() {
+            // debug_log("Clicked Systray")
+            showJogWindow()
+          }
+        }, {
+          label: 'Quit OpenBuilds CONTROL (Disables all integration until started again)',
+          click() {
+            if (appIcon) {
+              appIcon.destroy();
+            }
+            electronApp.exit(0);
+          }
+        }])
+        if (appIcon) {
+          appIcon.on('click', function() {
+            // debug_log("Clicked Systray")
+            showJogWindow()
+          })
+        }
+
+        if (appIcon) {
+          appIcon.on('balloon-click', function() {
+            // debug_log("Clicked Systray")
+            showJogWindow()
+          })
+        }
+
+        // Call this again for Linux because we modified the context menu
+        if (appIcon) {
+          appIcon.setContextMenu(contextMenu)
+        }
+
+        if (appIcon) {
+          appIcon.displayBalloon({
+            icon: nativeImage.createFromPath(iconPath),
+            title: "OpenBuilds CONTROL Started",
+            // content: "OpenBuilds CONTROL has started successfully: Active on " + ip.address() + ":" + config.webPort
+            content: "OpenBuilds CONTROL has started successfully"
+          })
+        }
+      } else {
+        const dockMenu = Menu.buildFromTemplate([{
+          label: 'Quit OpenBuilds CONTROL (Disables all integration until started again)',
+          click() {
+            // appIcon.destroy();
+            electronApp.exit(0);
+          }
+        }])
+        electronApp.dock.setMenu(dockMenu)
+      };
+
+    }
+
+    function createJogWindow() {
+      // Create the browser window.
+      jogWindow = new BrowserWindow({
+        // 1366 * 768 == minimum to cater for
+        width: 1000,
+        minWidth: 1000,
+        height: 850,
+        minHeight: 850,
+        fullscreen: false,
+        center: true,
+        resizable: true,
+        maximizable: true,
+        title: "OpenBuilds CONTROL ",
+        frame: false,
+        autoHideMenuBar: true,
+        //icon: '/app/favicon.png',
+        icon: nativeImage.createFromPath(
+          path.join(__dirname, "/app/favicon.png")
+        ),
+        webgl: true,
+        experimentalFeatures: true,
+        experimentalCanvasFeatures: true,
+        offscreen: true,
+        backgroundColor: "#fff",
+        webPreferences: {
+          nodeIntegration: true,
+          contextIsolation: false
+        }
+      });
+
+      jogWindow.setOverlayIcon(nativeImage.createFromPath(iconPath), 'Icon');
+      var ipaddr = ip.address();
+      // jogWindow.loadURL(`//` + ipaddr + `:3000/`)
+      jogWindow.loadURL(`http://localhost:${config.webPort}/`);
+      //jogWindow.webContents.openDevTools()
+
+      jogWindow.on('close', function(event) {
+        if (!forceQuit) {
+          jogWindow.hide();
+          return false;
+        }
+      });
+
+      // Emitted when the window is closed.
+      jogWindow.on('closed', function() {
+        // Dereference the window object, usually you would store windows
+        // in an array if your app supports multi windows, this is the time
+        // when you should delete the corresponding element.
+        jogWindow = null;
+      });
+      jogWindow.once('ready-to-show', () => {
+        showJogWindow()
+        // SBL (index-v14): Dennis runs the app maximized.
+        jogWindow.maximize()
+      })
+    }
+
+    // This method will be called when Electron has finished
+    // initialization and is ready to create browser windows.
+    // Some APIs can only be used after this event occurs.
+    electronApp.on('ready', createApp);
+
+    electronApp.on('before-quit', function() {
+      forceQuit = true;
+    })
+
+    electronApp.on('will-quit', function(event) {
+      // On OS X it is common for applications and their menu bar
+      // to stay active until the user quits explicitly with Cmd + Q
+      // We don't take that route, we close it completely
+      if (appIcon) {
+        appIcon.destroy();
+      }
+      electronApp.exit(0);
+    });
+
+    // Quit when all windows are closed.
+    electronApp.on('window-all-closed', function() {
+      // On OS X it is common for applications and their menu bar
+      // to stay active until the user quits explicitly with Cmd + Q
+      if (appIcon) {
+        appIcon.destroy();
+      }
+      electronApp.exit(0);
+    });
+
+    electronApp.on('activate', function() {
+      // On OS X it's common to re-create a window in the app when the
+      // dock icon is clicked and there are no other windows open.
+      if (mainWindow === null) {
+        createApp();
+      }
+    });
+
+    // Autostart on Login
+    if (process.platform == 'win32') {
+      electronApp.setLoginItemSettings({
+        openAtLogin: true,
+        args: []
+      })
+    }
+  }
+} else { // if its not running under Electron, lets get Chrome up.
+  var isPi = require('detect-rpi');
+  if (isPi()) {
+    DEBUG = true;
+    debug_log('Running on Raspberry Pi!');
+    status.driver.operatingsystem = 'rpi'
+    startChrome();
+  } else {
+    debug_log("Running under NodeJS...");
+  }
+}
+
+
+function stop(data) {
+  //data = { stop: false, jog: false, abort: true}
+  if (status.comms.connectionStatus > 0) {
+    resumeCaptureFinal(); // E-Stop Job Resume: bank the executed line count before the queue is dumped
+    status.comms.paused = true;
+    debug_log('STOP');
+    switch (status.machine.firmware.type) {
+      case 'grbl':
+
+        if (data.jog) {
+          addQRealtime(String.fromCharCode(0x85)); // canceljog
+          debug_log('Sent: 0x85 Jog Cancel');
+          debug_log(queuePointer, gcodeQueue)
+        }
+
+        if (!data.abort && !data.jog) { // pause motion first.
+          addQRealtime('!'); // hold
+          debug_log('Sent: !');
+        }
+
+        if (status.machine.firmware.version === '1.1d') {
+          addQRealtime(String.fromCharCode(0x9E)); // Stop Spindle/Laser
+          debug_log('Sent: Code(0x9E)');
+        }
+
+        debug_log('Cleaning Queue');
+        if (!data.jog) {
+          setTimeout(function() {
+            addQRealtime(String.fromCharCode(0x18)); // ctrl-x
+            debug_log('Sent: Code(0x18)');
+          }, 200);
+        }
+        status.comms.connectionStatus = 2;
+        break;
+    }
+    clearInterval(queueCounter);
+    if (jogWindow) {
+      jogWindow.setProgressBar(0);
+    }
+    status.comms.queue = 0
+    queuePointer = 0;
+    gcodeQueue.length = 0; // Dump the queue
+    sentBuffer.length = 0; // Dump the queue
+    // sentBuffer.length = 0; // Dump bufferSizes
+    laserTestOn = false;
+    status.comms.blocked = false;
+    status.comms.paused = false;
+    status.comms.runStatus = 'Stopped';
+    status.comms.alarm = "";
+  } else {
+    debug_log('ERROR: Machine connection not open!');
+  }
+}
+
+function pause() {
+  if (status.comms.connectionStatus == 3) {
+    status.comms.paused = true;
+    debug_log('PAUSE');
+    switch (status.machine.firmware.type) {
+      case 'grbl':
+        addQRealtime('!'); // Send hold command
+        debug_log('Sent: !');
+        if (status.machine.firmware.version === '1.1d') {
+          addQRealtime(String.fromCharCode(0x9E)); // Stop Spindle/Laser
+          debug_log('Sent: Code(0x9E)');
+        }
+        break;
+    }
+    status.comms.runStatus = 'Paused';
+    status.comms.connectionStatus = 4;
+  } else {
+    debug_log('ERROR: Machine connection not open!');
+  }
+}
+
+function unpause() {
+  if (status.comms.connectionStatus > 0) {
+    debug_log('UNPAUSE');
+    switch (status.machine.firmware.type) {
+      case 'grbl':
+        addQRealtime('~'); // Send resume command
+        debug_log('Sent: ~');
+        break;
+    }
+    status.comms.paused = false;
+    status.comms.blocked = false;
+    setTimeout(function() {
+      send1Q(); // restart queue
+    }, 200);
+    status.comms.runStatus = 'Resuming';
+    status.comms.connectionStatus = 3;
+  } else {
+    debug_log('ERROR: Machine connection not open!');
+  }
+}
+
+function isJson(item) {
+  item = typeof item !== "string" ?
+    JSON.stringify(item) :
+    item;
+
+  try {
+    item = JSON.parse(item);
+  } catch (e) {
+    return false;
+  }
+
+  if (typeof item === "object" && item !== null) {
+    return true;
+  }
+
+  return false;
+}
+
+function startChrome() {
+  if (status.driver.operatingsystem == 'rpi') {
+    const {
+      spawn
+    } = require('child_process');
+    const chrome = spawn('chromium-browser', [`-app=http://127.0.0.1:${config.webPort}`]);
+    chrome.on('close', (code) => {
+      debug_log(`Chromium process exited with code ${code}`);
+      process.exit(0);
+    });
+  } else {
+    debug_log('Not a Raspberry Pi. Please use Electron Instead');
+  }
+}
+
+// Interface Programming
+
+
+// grab latest firmware.bin for Interface on startup
+
+var file = fs.createWriteStream(path.join(uploadsDir, "firmware.bin"));
+https.get("https://raw.githubusercontent.com/OpenBuilds/firmware/main/interface/firmware.bin", function(response) {
+  response.pipe(file);
+  file.on('finish', function() {
+    file.close(function() {
+
+      const options = {
+        hostname: 'raw.githubusercontent.com',
+        port: 443,
+        path: '/OpenBuilds/firmware/main/interface/version.txt',
+        method: 'GET'
+      }
+
+      const req = https.request(options, res => {
+        console.log(`statusCode: ${res.statusCode}`)
+
+        res.on('data', d => {
+          status.interface.firmware.availVersion = parseFloat(d.toString())
+
+          var output = {
+            'command': 'interface firmware update tool',
+            'response': "Downloaded firmware.bin v" + status.interface.firmware.availVersion,
+            'type': 'info'
+          }
+          io.sockets.emit('data', output);
+          debug_log(JSON.stringify(output));
+
+        })
+      })
+
+      req.on('error', error => {
+        var output = {
+          'command': 'interface firmware update tool',
+          'response': "Unable to download latest firmware.bin",
+          'type': 'error'
+        }
+        io.sockets.emit('data', output);
+      })
+
+      req.end()
+
+
+    });
+  });
+})
+
+
+
+var firmwareImagePath = path.join(uploadsDir, './firmware.bin');
+var spawn = require('child_process').spawn;
+const multer = require('multer');
+const storage = multer.diskStorage({
+  destination: function(req, file, cb) {
+    cb(null, uploadsDir);
+  },
+  // By default, multer removes file extensions so let's add them back
+  filename: function(req, file, cb) {
+    cb(null, file.fieldname + '-' + new Date().toJSON().replace(new RegExp(':', 'g'), '.') + path.extname(file.originalname));
+  }
+});
+
+function flashBLOX(data) {
+  status.comms.connectionStatus = 6;
+
+  var port = data.port;
+  var file = data.file;
+  var customImg = data.customImg
+  var erase = data.erase
+
+  console.log(__dirname, file, data.file)
+
+  if (customImg == true) {
+    var firmwarePath = firmwareImagePath
+  } else {
+    var firmwarePath = path.join(__dirname, file)
+  }
+
+
+
+  console.log("Flashing BLOX on " + port + " with file: " + file)
+
+  var data = {
+    'port': port,
+    'string': "[Starting...]"
+  }
+  io.sockets.emit("progStatus", data);
+
+  //esptool.exe --chip esp32s3 --port "COM9" --baud 921600  --before default_reset --after hard_reset write_flash
+  //-e -z --flash_mode dio --flash_freq 80m --flash_size 4MB
+  //0x0 "C:\Users\user\AppData\Local\Temp\arduino\sketches\1D51207397083FCB1C259015BEFF27B0/external_leds.ino.bootloader.bin"
+  //0x8000 "C:\Users\user\AppData\Local\Temp\arduino\sketches\1D51207397083FCB1C259015BEFF27B0/external_leds.ino.partitions.bin"
+  //0xe000 "C:\Users\user\AppData\Local\Arduino15\packages\esp32\hardware\esp32\2.0.5/tools/partitions/boot_app0.bin"
+  //0x10000 "C:\Users\user\AppData\Local\Temp\arduino\sketches\1D51207397083FCB1C259015BEFF27B0/external_leds.ino.bin"
+
+  var esptool_opts = [
+    '--chip', 'esp32s3',
+    '--port', port,
+    '--baud', '921600',
+    '--before', 'default_reset',
+    '--after', 'hard_reset',
+    'write_flash',
+    '-z',
+    '--flash_mode', 'dio',
+    '--flash_freq', 'keep',
+    '--flash_size', 'keep',
+    '0x0', path.join(__dirname, "./blox-bootloader.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x8000', path.join(__dirname, "./blox-partition-table.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x10000', path.resolve(firmwarePath).replace('app.asar', 'app.asar.unpacked')
+  ];
+
+  if (erase == true) {
+    esptool_opts.push('--erase-all');
+  }
+
+  console.log(esptool_opts);
+
+  if (process.platform == 'linux') {
+    //path.join(__dirname, "..", "lib", "resources", "vad.onnx"),
+    fs.chmodSync(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'win32') {
+    var child = spawn(path.join(__dirname, "./esptool.exe").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'darwin') {
+    fs.chmodSync(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  }
+
+
+
+
+  child.stdout.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.stderr.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.on('close', (code) => {
+    var data = {
+      'port': port,
+      'string': `[exit:` + code + `]`,
+      'code': code
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 0;
+
+  });
+}
+// end BLOX Programming
+
+function flashInterface(data) {
+  status.comms.connectionStatus = 6;
+
+  var port = data.port;
+  var file = data.file;
+  var erase = data.erase
+
+  console.log("Flashing Interface on " + port + " with file: " + file)
+  // var data = {
+  //   'port': port,
+  //   'string': debugString
+  // }
+  // io.sockets.emit("progStatus", data);
+  //
+
+  //for (let i = 0; i < ports.length; i++) {
+
+  var data = {
+    'port': port,
+    'string': "[Starting...]"
+  }
+  io.sockets.emit("progStatus", data);
+
+  var esptool_opts = [
+    '--chip', 'esp32',
+    '--port', port,
+    '--baud', '921600',
+    '--before', 'default_reset',
+    '--after', 'hard_reset',
+    'write_flash',
+    '-z',
+    '--flash_mode', 'dio',
+    '--flash_freq', '80m',
+    '--flash_size', 'detect',
+    '0xe000', path.join(__dirname, "./boot_app0.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x1000', path.join(__dirname, "./bootloader_qio_80m.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x10000', path.resolve(firmwareImagePath).replace('app.asar', 'app.asar.unpacked'),
+    '0x8000', path.join(__dirname, "./firmware.partitions.bin").replace('app.asar', 'app.asar.unpacked')
+  ];
+
+  if (erase == true) {
+    esptool_opts.push('--erase-all');
+  }
+
+  if (process.platform == 'linux') {
+    //path.join(__dirname, "..", "lib", "resources", "vad.onnx"),
+    fs.chmodSync(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'win32') {
+    var child = spawn(path.join(__dirname, "./esptool.exe").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'darwin') {
+    fs.chmodSync(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  }
+
+
+
+
+  child.stdout.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.stderr.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.on('close', (code) => {
+    var data = {
+      'port': port,
+      'string': `[exit:` + code + `]`,
+      'code': code
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 0;
+
+  });
+}
+// end Interface Programming
+
+function flashGrblHal(data) {
+
+  console.log(JSON.stringify(data))
+
+  status.comms.connectionStatus = 6;
+
+  var port = data.port;
+  var file = data.file;
+  var customImg = data.customImg
+  var erase = data.erase
+
+  if (customImg == true) {
+    var firmwarePath = firmwareImagePath
+  } else {
+    var firmwarePath = path.join(__dirname, file)
+  }
+
+  console.log("Flashing BlackBoxX32 on " + port + " with file: " + path.resolve(firmwarePath).replace('app.asar', 'app.asar.unpacked'))
+  var data = {
+    'port': port,
+    'string': "[Starting...]"
+  }
+  io.sockets.emit("progStatus", data);
+
+  var esptool_opts = [
+    '--port', port,
+    '--baud', '460800',
+    '--before', 'default_reset',
+    '--after', 'hard_reset',
+    '--chip', 'esp32',
+    'write_flash',
+    '--flash_mode', 'dio',
+    '--flash_size', 'detect',
+    '--flash_freq', '40m',
+    '0x1000', path.join(__dirname, "./grblhal-bootloader.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x8000', path.join(__dirname, "./grblhal-partition-table.bin").replace('app.asar', 'app.asar.unpacked'),
+    '0x10000', path.resolve(firmwarePath).replace('app.asar', 'app.asar.unpacked')
+  ];
+
+  if (erase == true) {
+    esptool_opts.push('--erase-all');
+  }
+
+  if (process.platform == 'linux') {
+    fs.chmodSync(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-linux").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'win32') {
+    var child = spawn(path.join(__dirname, "./esptool.exe").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  } else if (process.platform == 'darwin') {
+    console.log("Running on MacOS")
+    fs.chmodSync(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), 0o755);
+    var child = spawn(path.join(__dirname, "./esptool-mac").replace('app.asar', 'app.asar.unpacked'), esptool_opts);
+  }
+
+
+  child.stdout.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.stderr.on('data', function(data) {
+    var debugString = data.toString();
+    console.log(debugString)
+    var data = {
+      'port': port,
+      'string': debugString
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 6;
+
+  });
+
+  child.on('close', (code) => {
+    var data = {
+      'port': port,
+      'string': `[exit:` + code + `]`,
+      'code': code
+    }
+    io.sockets.emit("progStatus", data);
+    status.comms.connectionStatus = 0;
+
+  });
+}
+// end BlackBoxX32 Programming
+
+
+// LAN Scanner for BlackBox X32, Interface, SwitchBlox etc //
+function scanForTelnetDevices(range) {
+  //var localNetwork = ip.address().split('.');
+  //var network = localNetwork[0] + '.' + localNetwork[1] + '.' + localNetwork[2];
+  //var range = network + ".1-" + network + ".254"
+
+  var networkDevices = []
+  oldiplist = status.comms.interfaces.networkDevices;
+  const telnetScanOptions = {
+    target: range,
+    port: '23',
+    status: 'TROU', // Timeout, Refused, Open, Unreachable
+    banner: true
+  };
+
+  var output = {
+    'command': 'network',
+    'response': "Starting network scan for: " + telnetScanOptions.target,
+    'type': 'success'
+  }
+  io.sockets.emit('data', output);
+
+  new Evilscan(telnetScanOptions, (err, scan) => {
+
+    if (err) {
+      var output = {
+        'command': 'network',
+        'response': "Network Scan error: " + err,
+        'type': 'success'
+      }
+      io.sockets.emit('data', output);
+      //console.log(err);
+      return;
+    }
+
+    scan.on('result', data => {
+      // fired when item is matching options
+      //console.log(data);
+      if (data.status == "open") {
+        var type = false;
+        if (data.banner.indexOf("GrblHAL") != -1) {
+          type = "grblHAL"
+        } else if (data.banner.indexOf("Grbl") != -1) {
+          type = "grbl"
+        }
+        networkDevices.push({
+          ip: data.ip,
+          type: type,
+          banner: data.banner
+        })
+      }
+
+    });
+
+    scan.on('error', err => {
+      //throw new Error(data.toString());
+    });
+
+    scan.on('done', () => {
+      // finished !
+      networkDevices.sort((a, b) => {
+        return a.ip.split('.')[3] - b.ip.split('.')[3];
+      });
+      status.comms.interfaces.networkDevices = networkDevices;
+      if (!_.isEqual(status.comms.interfaces.networkDevices, oldiplist)) {
+        var newTelnetPorts = _.differenceWith(status.comms.interfaces.networkDevices, oldiplist, _.isEqual)
+        if (newTelnetPorts.length > 0) {
+          debug_log("Detected new device: " + newTelnetPorts[0].ip);
+        }
+        var removedTelnetPorts = _.differenceWith(oldiplist, status.comms.interfaces.networkDevices, _.isEqual)
+        if (removedTelnetPorts.length > 0) {
+          debug_log("No longer detecting device: " + removedTelnetPorts[0].ip);
+        }
+      }
+      oldiplist = status.comms.interfaces.networkDevices;
+      if (status.comms.interfaces.networkDevices.length > 0) {
+        var output = {
+          'command': 'network',
+          'response': "Network Scan completed. Found " + status.comms.interfaces.networkDevices.length + " devices.  Network addresses added to the Port selection dropdown.",
+          'type': 'success'
+        }
+      } else {
+        var output = {
+          'command': 'network',
+          'response': "Network Scan completed. Found " + status.comms.interfaces.networkDevices.length + " devices",
+          'type': 'error'
+        }
+      }
+
+      io.sockets.emit('data', output);
+    });
+
+    scan.run();
+  });
+}
+// end LAN Scanner
+
+// USB port details
+
+function friendlyPort(port) {
+  // var likely = false;
+  var img = 'usb.png';
+  var note = '';
+  var manufacturer = port.manufacturer
+  if (manufacturer == `(Standard port types)`) {
+    img = 'serial.png'
+    note = 'Motherboard Serial Port';
+  } else if (port.productId && port.vendorId) {
+    if (port.productId == '6015' && port.vendorId == '1D50') {
+      // found Smoothieboard
+      img = 'smoothieboard.png';
+      note = 'Smoothieware USB Port (Not Supported)';
+    }
+    if (port.productId == '6001' && port.vendorId == '0403') {
+      // found FTDI FT232
+      img = 'usb.png';
+      note = 'FTDI USB to Serial';
+    }
+    if (port.productId == '6015' && port.vendorId == '0403') {
+      // found FTDI FT230x
+      img = 'usb.png';
+      note = 'FTDI USD to Serial';
+    }
+    if (port.productId == '606D' && port.vendorId == '1D50') {
+      // found TinyG G2
+      img = 'usb.png';
+      note = 'Tiny G2';
+    }
+    if (port.productId == '003D' && port.vendorId == '2341') {
+      // found Arduino Due Prog Port
+      img = 'due.png';
+      note = 'Arduino Due Prog';
+    }
+    if (port.productId == '0043' && port.vendorId == '2341' || port.productId == '0001' && port.vendorId == '2341' || port.productId == '0043' && port.vendorId == '2A03') {
+      // found Arduino Uno
+      img = 'uno.png';
+      note = 'Arduino Uno';
+    }
+    if (port.productId == '2341' && port.vendorId == '0042') {
+      // found Arduino Mega
+      img = 'mega.png';
+      note = 'Arduino Mega';
+    }
+    if (port.productId == '7523' && port.vendorId == '1A86') {
+      // found CH340
+      img = 'uno.png';
+      note = 'WCH.cn CH340 USB to UART';
+    }
+    if (port.productId == 'EA60' && port.vendorId == '10C4') {
+      // found CP2102
+      img = 'silabs.png';
+      note = 'Silicon Labs USB to UART';
+    }
+    if (port.productId == '000A' && port.vendorId == '2E8A') {
+      // found CP2102
+      img = 'pipico.png';
+      note = 'Raspberry Pi Pico CDC UART';
+    }
+    if (port.productId == '4001' && port.vendorId == '303A') {
+      // found CP2102
+      img = 'blox.png';
+      note = 'OpenBuilds BLOX (with grblHAL)';
+    }
+    if (port.productId == '1001' && port.vendorId == '303A') {
+      // found CP2102
+      img = 'blox.png';
+      note = 'OpenBuilds BLOX (Alternate Firmware)';
+    }
+    if (port.productId == '2303' && port.vendorId == '067B') {
+      // found CP2102
+      // img = 'nodemcu.png';
+      note = 'Prolific USB to Serial';
+    }
+  } else {
+    img = "usb.png";
+  }
+
+  return {
+    img: img,
+    note: note
+  };
+}
+
+// End USB Port details
+
+// System Info on startup
+
+const os = require('os');
+const si = require('systeminformation');
+
+var systemInformation;
+
+async function getSystemInfo() {
+  // Basic OS and hardware details
+  const osType = os.type(); // 'Linux', 'Darwin' (Mac), 'Windows_NT'
+  const osPlatform = os.platform(); // 'win32', 'linux', 'darwin', etc.
+  const osRelease = os.release(); // OS version
+  const arch = os.arch(); // 'x64', 'arm', 'arm64', etc.
+  const totalMemory = os.totalmem();
+  const networkInterfaces = os.networkInterfaces();
+  const cpu = os.cpus();
+
+  // Additional system information using systeminformation
+  const [baseboard, graphics, osInfo] = await Promise.all([
+    si.baseboard(),
+    si.graphics(),
+    si.osInfo()
+  ]);
+
+  // Prepare systemInformation JSON object
+  systemInformation = {
+    operatingSystem: {
+      type: osType,
+      platform: osPlatform,
+      release: osRelease,
+      arch: arch,
+      distro: osInfo.distro || "N/A",
+      version: osInfo.release || "N/A",
+      codename: osInfo.codename || "N/A",
+    },
+    hardware: {
+      cpu: cpu.map(core => ({
+        model: core.model,
+        speed: core.speed, // in MHz
+        times: core.times
+      })),
+      motherboard: {
+        manufacturer: baseboard.manufacturer,
+        model: baseboard.model,
+        version: baseboard.version,
+        serialNumber: baseboard.serial,
+      },
+      gpu: graphics.controllers.map(gpu => ({
+        model: gpu.model,
+        vendor: gpu.vendor,
+        vram: gpu.vram, // in MB
+        bus: gpu.bus
+      })),
+      memory: {
+        total: (totalMemory / 1024 / 1024 / 1024).toFixed(2) + " GB",
+        free: (os.freemem() / 1024 / 1024 / 1024).toFixed(2) + " GB",
+      },
+    },
+    network: Object.keys(networkInterfaces).map(iface => ({
+      interface: iface,
+      addresses: networkInterfaces[iface].map(addr => ({
+        address: addr.address,
+        family: addr.family,
+        internal: addr.internal,
+      })),
+    })),
+  };
+
+  // Timer to update free memory every minute
+  setInterval(() => {
+    systemInformation.hardware.memory.free = (os.freemem() / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }, 60000); // 60,000 ms = 1 minute
+
+  // Log the initial systemInformation object
+  debug_log(JSON.stringify(systemInformation, null, 2));
+
+  // Return the systemInformation object (if needed for further use)
+  io.sockets.emit("sysinfo", systemInformation);
+
+  return systemInformation;
+}
+
+// Call the function
+getSystemInfo().catch(err => console.error("Error retrieving system information:", err));
+
+
+// End system info on startup
+
+process.on('exit', () => debug_log('exit'))

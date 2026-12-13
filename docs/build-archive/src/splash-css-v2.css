@@ -1,0 +1,35 @@
+/* SBL splash-v2 (Dec 8, 2026): the splash image (img/sbl-splash.jpg)
+   is 764x764 px, exactly 1:1. The splash box is sized to the image's
+   own aspect ratio at the viewport's limiting dimension and the image
+   fills it edge-to-edge at 100%/100% - whole picture, no cropping, no
+   stretching, no padding, no border, no background frame. */
+#splash {
+  z-index: 2000;
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(100vw, 100vh);
+  height: min(100vw, 100vh);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+#openbuildslogosplash {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#openbuildslogosplash img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

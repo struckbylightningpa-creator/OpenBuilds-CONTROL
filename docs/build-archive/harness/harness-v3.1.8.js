@@ -1,0 +1,1629 @@
+// harness-v3.1.1.js — Restart Redesign (v2.0) + Duplicate-Job Guard (v2.0.1)
+// + T-Z: v3.0 — defect fixes 1-3 (index-v23 / websocket-v20), the
+//      Projects engine exercised headless with the vendored sql.js,
+//      section 6.1 rendering auto-suspend (viewer-v7), section 6.2
+//      mini DRO statics, and the v3.0.0 stamp checks.
+// + S: macro run-confirmation assertions (macros-v2 / keyboard-v2 / v2.0.6).
+// + R: 3D rendering toggle assertions (viewer-v6 / app-index-v27 / v2.0.5).
+// + S: macro confirm-before-run gate (macros-v2.js / keyboard-v2.js)
+//      exercised with stubbed browser globals, plus v2.0.6 stamp checks.
+// + Stopping Point / Writer Watchdog / Archive-Once (v2.0.2) harness.
+// + Q: frontend dialog-scroll fix assertions (app-index-v25.html).
+// + R: frontend 3D rendering toggle (viewer-v6.js) exercised with stubbed
+//      browser globals, plus v2.0.5 stamp checks.
+// Extracts the marked Restart Redesign block from src/index-v19.js and
+// exercises it against a temp directory:
+//   A. durable write + backup rotation
+//   B. corrupt (zeroed) primary -> boot restore from backup
+//   C. missing primary with backups -> boot restore
+//   D. deliberate delete (with backups) -> NOT resurrected
+//   E. pickup stop-pointer math, incl. the operator override
+//   F. recovery-candidate decision logic (active / shelved / none)
+//   G. publish glue (status.comms.resumeRecovery / resumeRecovered)
+//   H. job log + total elapsed
+//   I. content fingerprint (SHA-256)
+//   J. self-duplicated content detection / trim
+//   K. run-guard decision + record lifecycle
+//   L. loaded-file line count (load-time display data)
+//   M. stopping point at a line (mm / inch / G91 cases)
+//   N. reverse lookup: find line from position (raster sample)
+//   O. archive-once record protection
+//   P. writer watchdog: stalled in-flight latch reset + flush
+// Run: node harness-v2.2.js   (exit 0 = all pass)
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const SRC = path.join(__dirname, 'src', 'index-v29.js');
+const srcText = fs.readFileSync(SRC, 'utf8');
+const BEGIN = '// --- Restart Redesign (index-v18, Dec 9 2026) BEGIN';
+const END = '// --- Restart Redesign (index-v18, Dec 9 2026) END';
+const b = srcText.indexOf(BEGIN);
+const e = srcText.indexOf(END);
+if (b < 0 || e < 0 || e <= b) {
+  console.error('FAIL: Restart Redesign markers not found in ' + SRC);
+  process.exit(1);
+}
+const block = srcText.substring(b, e + END.length);
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbl-resume-harness-'));
+const stateFile = path.join(tmp, 'job-resume-state.json');
+const banksFile = path.join(tmp, 'job-resume-banks.json');
+const queueFile = path.join(tmp, 'job-resume-queue.txt');
+function bankQueueFile(key) {
+  return path.join(tmp, 'job-resume-queue-' + crypto.createHash('md5').update(key).digest('hex').substring(0, 12) + '.txt');
+}
+
+// Coalescing chunk: the async state writer (flush + pending/in-flight
+// vars) lives outside the Restart Redesign markers; extract it so the
+// watchdog test exercises the real writer.
+const CB = '// --- Resume state write coalescing (index-v12, Dec 8 2026)';
+const cb = srcText.indexOf(CB);
+const ce = srcText.indexOf('function resumeCaptureStart');
+if (cb < 0 || ce < 0 || ce <= cb) {
+  console.error('FAIL: coalescing chunk not found in ' + SRC);
+  process.exit(1);
+}
+const coalesce = srcText.substring(cb, ce);
+// v2.0.2 block: stopping point, reverse lookup, watchdog, archive-once.
+const NB = '// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) BEGIN';
+const NE = '// --- Stopping Point + Writer Watchdog (index-v20, Dec 11 2026) END';
+const nb = srcText.indexOf(NB);
+const ne = srcText.indexOf(NE);
+if (nb < 0 || ne < 0 || ne <= nb) {
+  console.error('FAIL: v2.0.2 block markers not found in ' + SRC);
+  process.exit(1);
+}
+const newBlock = srcText.substring(nb, ne + NE.length);
+
+const logs = [];
+const status = { comms: {} };
+const factory = new Function(
+  'fs', 'path', 'debug_log', 'status', 'resumeStateFile', 'resumeBanksFile', 'resumeQueueFile', 'resumeBankQueueFile', 'resumeJobLogFile', 'resumeWriteFileAtomic', 'resumeStateDir', 'resumeEngine',
+  block + '\n' + coalesce + '\n' + newBlock + '\nreturn {' +
+  ' resumeWriteFileDurable: resumeWriteFileDurable,' +
+  ' resumeJobLog: resumeJobLog,' +
+  ' resumeRotateBackups: resumeRotateBackups,' +
+  ' resumeRemoveWithBackups: resumeRemoveWithBackups,' +
+  ' resumeBootRecoverFiles: resumeBootRecoverFiles,' +
+  ' resumeRecoveryCandidate: resumeRecoveryCandidate,' +
+  ' resumeRecoveryCandidates: resumeRecoveryCandidates,' +
+  ' resumeComputeStopPointer: resumeComputeStopPointer,' +
+  ' resumePublishRecovery: resumePublishRecovery,' +
+  ' resumeElapsedTotalMs: resumeElapsedTotalMs,' +
+  ' resumeFileLooksValid: resumeFileLooksValid,' +
+  ' resumePointAtLine: resumePointAtLine,' +
+  ' resumeFindLines: resumeFindLines,' +
+  ' resumeWriterWatchdog: resumeWriterWatchdog,' +
+  ' resumeWriterStalled: resumeWriterStalled,' +
+  ' resumeArchiveStateOnce: resumeArchiveStateOnce,' +
+  ' getRecoveredNote: function() { return resumeRecoveredNote; },' +
+  ' getWriteInFlight: function() { return resumeStateWriteInFlight; },' +
+  ' setStuckWriter: function(startedAt) { resumeStateWriteInFlight = true; resumeStateWriteStartedAt = startedAt; },' +
+  ' clearWriter: function() { resumeStateWriteInFlight = false; resumeStateWriteStartedAt = 0; },' +
+  ' setPendingState: function(d) { resumeStateWritePending = d; }' +
+  ' };'
+);
+const jobLogFile = path.join(tmp, 'job-log.json');
+function atomicStub(file, data) {
+  const t = file + '.stmp';
+  fs.writeFileSync(t, data);
+  fs.renameSync(t, file);
+}
+const R = factory(fs, path, function(m) { logs.push(String(m)); }, status, stateFile, banksFile, queueFile, bankQueueFile, jobLogFile, atomicStub, tmp, require(path.join(__dirname, 'resume-engine-v2.js')));
+// ------------------------------------------------------------------
+// Duplicate-Job Guard block (index-v19) + line counter (main-v9)
+const GSRC = path.join(__dirname, 'src', 'index-v20.js');
+const gText = fs.readFileSync(GSRC, 'utf8');
+const GB = '// --- Duplicate-Job Guard (index-v19, Dec 9 2026) BEGIN';
+const GE = '// --- Duplicate-Job Guard (index-v19, Dec 9 2026) END';
+const gb = gText.indexOf(GB);
+const ge = gText.indexOf(GE);
+if (gb < 0 || ge < 0 || ge <= gb) {
+  console.error('FAIL: Duplicate-Job Guard markers not found in ' + GSRC);
+  process.exit(1);
+}
+const gFactory = new Function('crypto',
+  gText.substring(gb, ge + GE.length) + '\nreturn {' +
+  ' jobContentHash: jobContentHash,' +
+  ' jobContentFingerprint: jobContentFingerprint,' +
+  ' jobContentSelfDuplicate: jobContentSelfDuplicate,' +
+  ' jobRunGuardDecision: jobRunGuardDecision,' +
+  ' jobGuardNoteStart: jobGuardNoteStart,' +
+  ' jobGuardNoteEnd: jobGuardNoteEnd,' +
+  ' jobGuardCurrent: jobGuardCurrent' +
+  ' };');
+const G = gFactory(crypto);
+
+const MSRC = path.join(__dirname, 'src', 'main-v10.js');
+const mText = fs.readFileSync(MSRC, 'utf8');
+const MB = '// --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN';
+const ME = '// --- Loaded-file line count (main-v9, Dec 9 2026) END';
+const mb = mText.indexOf(MB);
+const me = mText.indexOf(ME);
+if (mb < 0 || me < 0 || me <= mb) {
+  console.error('FAIL: line-count markers not found in ' + MSRC);
+  process.exit(1);
+}
+const mFactory = new Function(mText.substring(mb, me + ME.length) + '\nreturn { countGcodeLines: countGcodeLines };');
+const M = mFactory();
+
+
+let pass = 0;
+let fail = 0;
+function ok(cond, label) {
+  if (cond) { pass++; console.log('  ok  ' + label); }
+  else { fail++; console.log('FAIL  ' + label); }
+}
+function section(name) { console.log('\n[' + name + ']'); }
+function payload(n) { return JSON.stringify({ fileName: 'job' + n, executedPointer: n * 100, total: 1000 }); }
+
+// ---------------------------------------------------------------- A
+section('A. durable write + backup rotation');
+R.resumeWriteFileDurable(stateFile, payload(1), true);
+R.resumeWriteFileDurable(stateFile, payload(2), true);
+R.resumeWriteFileDurable(stateFile, payload(3), true);
+R.resumeWriteFileDurable(stateFile, payload(4), true);
+ok(fs.readFileSync(stateFile, 'utf8') === payload(4), 'primary holds the 4th write');
+ok(fs.readFileSync(stateFile + '.rbak1', 'utf8') === payload(3), '.rbak1 holds the 3rd write');
+ok(fs.readFileSync(stateFile + '.rbak2', 'utf8') === payload(2), '.rbak2 holds the 2nd write');
+ok(fs.readFileSync(stateFile + '.rbak3', 'utf8') === payload(1), '.rbak3 holds the 1st write');
+ok(!fs.existsSync(stateFile + '.stmp'), 'no temp file left behind');
+
+// ---------------------------------------------------------------- B
+section('B. zeroed primary -> boot restore');
+// Simulate the Dec 9 green-screen failure: primary zeroed in place.
+fs.writeFileSync(stateFile, Buffer.alloc(230));
+ok(!R.resumeFileLooksValid(stateFile, true), 'zeroed primary reads as invalid');
+const recoveredB = R.resumeBootRecoverFiles();
+ok(recoveredB.indexOf('job-resume-state.json') >= 0, 'boot recovery reports the state file');
+ok(fs.readFileSync(stateFile, 'utf8') === payload(3), 'primary restored from .rbak1 (3rd write)');
+ok(logs.some(function(l) { return l.indexOf('[Resume] Recovered job-resume-state.json from backup') >= 0; }), 'restore is logged with the [Resume] Recovered line');
+ok((R.getRecoveredNote() || '').indexOf('job-resume-state.json') >= 0, 'recovery note is set for the frontend');
+
+// ---------------------------------------------------------------- C
+section('C. missing primary with backups -> boot restore');
+fs.unlinkSync(stateFile);
+const recoveredC = R.resumeBootRecoverFiles();
+ok(recoveredC.indexOf('job-resume-state.json') >= 0, 'missing primary with backups is restored');
+ok(fs.readFileSync(stateFile, 'utf8') === payload(3), 'restored content is the newest valid backup');
+
+// ---------------------------------------------------------------- D
+section('D. deliberate delete is not resurrected');
+R.resumeRemoveWithBackups(stateFile);
+ok(!fs.existsSync(stateFile) && !fs.existsSync(stateFile + '.rbak1'), 'primary and backups deleted');
+const recoveredD = R.resumeBootRecoverFiles();
+ok(recoveredD.indexOf('job-resume-state.json') < 0, 'boot recovery leaves a deliberate delete alone');
+ok(!fs.existsSync(stateFile), 'state file stays gone');
+
+// corrupt primary must not poison the backup chain on the next write
+R.resumeWriteFileDurable(stateFile, payload(7), true);
+fs.writeFileSync(stateFile, Buffer.alloc(64)); // zero it again
+R.resumeWriteFileDurable(stateFile, payload(8), true);
+ok(R.resumeFileLooksValid(stateFile + '.rbak1', true) === false || fs.readFileSync(stateFile + '.rbak1', 'utf8') === payload(7), 'zeroed content never enters the backup chain');
+
+// ---------------------------------------------------------------- E
+section('E. stop-pointer math / override');
+ok(R.resumeComputeStopPointer(500, 1000, null, false) === 500, 'no request -> recorded stop');
+ok(R.resumeComputeStopPointer(500, 1000, 300, false) === 300, 'typed below stop -> typed line');
+ok(R.resumeComputeStopPointer(500, 1000, 800, false) === 500, 'typed above stop, no override -> clamped to stop');
+ok(R.resumeComputeStopPointer(500, 1000, 800, true) === 800, 'typed above stop WITH override -> typed line honored');
+ok(R.resumeComputeStopPointer(500, 1000, 5000, true) === 1000, 'override still bounded by lines on disk');
+ok(R.resumeComputeStopPointer(500, 1000, -5, false) === 0, 'negative request floored at 0');
+
+// ---------------------------------------------------------------- F
+section('F. recovery-candidate decision');
+const qAll = function() { return true; };
+const qNone = function() { return false; };
+const activeState = { fileName: '3D Roughing 1.gcode', fileKey: '3D Roughing 1.gcode|1471147', fileSize: 1471147, executedPointer: 54534, total: 81088, finished: false };
+let cand = R.resumeRecoveryCandidate(activeState, { banks: {} }, qAll);
+ok(cand && cand.source === 'active' && cand.executed === 54534 && cand.pct === 67, 'unfinished active bank is the candidate (pct 67)');
+cand = R.resumeRecoveryCandidate({ fileName: 'x', executedPointer: 100, total: 100, finished: true }, { banks: {} }, qAll);
+ok(cand === null, 'finished job -> no candidate');
+cand = R.resumeRecoveryCandidate(activeState, { banks: {} }, qNone);
+ok(cand === null, 'active bank without its queue file -> no candidate');
+const store = { banks: {
+  'Old.gcode|10': { fileName: 'Old.gcode', fileKey: 'Old.gcode|10', fileSize: 10, executedPointer: 40, total: 100, updatedAt: 1000 },
+  'New.gcode|20': { fileName: 'New.gcode', fileKey: 'New.gcode|20', fileSize: 20, executedPointer: 90, total: 200, updatedAt: 2000 },
+  'Done.gcode|30': { fileName: 'Done.gcode', fileKey: 'Done.gcode|30', fileSize: 30, executedPointer: 300, total: 300, updatedAt: 3000 }
+} };
+cand = R.resumeRecoveryCandidate(null, store, qAll);
+ok(cand && cand.source === 'shelved' && cand.fileName === 'New.gcode' && cand.pct === 45, 'newest unfinished shelved bank wins');
+cand = R.resumeRecoveryCandidate(null, store, function(kind, key) { return key !== 'New.gcode|20'; });
+ok(cand && cand.fileName === 'Old.gcode', 'shelved bank with missing queue is skipped');
+cand = R.resumeRecoveryCandidate(activeState, store, qAll);
+ok(cand && cand.source === 'active', 'active bank beats the shelf');
+
+// ---------------------------------------------------------------- F2
+section('F2. recovery-dropdown list (Dennis: pick the job)');
+let list = R.resumeRecoveryCandidates(activeState, store, qAll);
+ok(list.length === 3 && list[0].source === 'active' && list[1].fileName === 'New.gcode' && list[2].fileName === 'Old.gcode', 'list = active first, shelved newest-first, finished excluded');
+list = R.resumeRecoveryCandidates(null, store, function(kind, key) { return key !== 'New.gcode|20'; });
+ok(list.length === 1 && list[0].fileName === 'Old.gcode', 'list skips shelved banks whose queue is gone');
+list = R.resumeRecoveryCandidates(null, { banks: {} }, qAll);
+ok(list.length === 0, 'empty store -> empty list');
+
+// ---------------------------------------------------------------- G
+section('G. publish glue');
+fs.writeFileSync(stateFile, JSON.stringify(activeState));
+fs.writeFileSync(queueFile, 'G1 X0\nG1 Y0\n');
+const published = R.resumePublishRecovery();
+ok(published && published.source === 'active', 'publish returns the active candidate');
+ok(status.comms.resumeRecovery && status.comms.resumeRecovery.fileName === '3D Roughing 1.gcode', 'candidate is in status.comms.resumeRecovery');
+ok(typeof status.comms.resumeRecovered === 'string', 'recovery note is in status.comms.resumeRecovered');
+ok(Array.isArray(status.comms.resumeRecoveryList) && status.comms.resumeRecoveryList.length === 1 && status.comms.resumeRecoveryList[0].source === 'active', 'dropdown list is in status.comms.resumeRecoveryList');
+
+// ---------------------------------------------------------------- H
+section('H. job log + total elapsed (Dennis: all jobs logged)');
+ok(R.resumeElapsedTotalMs({ elapsedBaseMs: 60000, startedAt: 1000 }, 61000) === 120000, 'elapsed = base + live segment');
+ok(R.resumeElapsedTotalMs({ startedAt: 5000 }, 4000) === 0, 'clock skew -> no negative elapsed');
+R.resumeJobLog('started', { fileName: 'A.gcode', fileKey: 'A.gcode|1', fileSize: 1, total: 100 });
+R.resumeJobLog('stopped', { fileName: 'A.gcode', fileKey: 'A.gcode|1', fileSize: 1, total: 100, executed: 40, elapsedMs: 120000 });
+R.resumeJobLog('finished', { fileName: 'A.gcode', fileKey: 'A.gcode|1', fileSize: 1, total: 100, executed: 100, elapsedMs: 300000 });
+const entries = JSON.parse(fs.readFileSync(jobLogFile, 'utf8'));
+ok(entries.length === 3 && entries[0].event === 'started' && entries[1].event === 'stopped' && entries[2].event === 'finished', 'log keeps started/stopped/finished in order');
+ok(entries[1].pct === 40 && entries[2].elapsedMs === 300000 && entries[2].saved === false, 'pct, elapsed, saved flag recorded');
+for (let n = 0; n < 305; n++) { R.resumeJobLog('started', { fileName: 'F' + n, total: 10 }); }
+ok(JSON.parse(fs.readFileSync(jobLogFile, 'utf8')).length === 300, 'log capped at 300 entries');
+
+// ---------------------------------------------------------------- I
+section('I. content fingerprint (Duplicate-Job Guard)');
+const fpA = G.jobContentFingerprint('G21\nG1 X1\n');
+const fpA2 = G.jobContentFingerprint('G21\nG1 X1\n');
+const fpB = G.jobContentFingerprint('G21\nG1 X2\n');
+ok(fpA.hash === fpA2.hash && fpA.hash.length === 64, 'identical content -> identical SHA-256 fingerprint');
+ok(fpA.hash !== fpB.hash, 'different content -> different fingerprint');
+ok(fpA.bytes === 10, 'byte length of ASCII content');
+ok(G.jobContentFingerprint('é').bytes === 2, 'byte length counts UTF-8 bytes, not characters');
+
+// ---------------------------------------------------------------- J
+section('J. self-duplicated content (doubled file)');
+const bigLines = [];
+for (let n = 0; n < 2000; n++) { bigLines.push('G1 X' + n + ' Y' + (n * 3)); }
+const blockText = bigLines.join('\n') + '\n';
+let dd = G.jobContentSelfDuplicate(blockText + blockText);
+ok(dd.doubled === true && dd.data === blockText, 'large doubled file (exact concatenation) -> trimmed to one copy');
+dd = G.jobContentSelfDuplicate(blockText + '\n' + blockText);
+ok(dd.doubled === true && dd.data === blockText, 'large doubled file (newline-joined) -> trimmed to one copy');
+dd = G.jobContentSelfDuplicate(blockText);
+ok(dd.doubled === false && dd.data === blockText, 'single copy of the same content -> untouched');
+dd = G.jobContentSelfDuplicate('G1 X1\nG1 X2\nG1 X3\n');
+ok(dd.doubled === false && dd.data === 'G1 X1\nG1 X2\nG1 X3\n', 'normal small content -> untouched');
+dd = G.jobContentSelfDuplicate('G1 X1\nG1 X1\n');
+ok(dd.doubled === false, 'small content is never trimmed (size threshold protects small repeating jobs)');
+dd = G.jobContentSelfDuplicate('');
+ok(dd.doubled === false, 'empty content -> untouched');
+
+// ---------------------------------------------------------------- K
+section('K. run-guard decision + record lifecycle');
+const fpJob = G.jobContentFingerprint(blockText);
+const fpOther = G.jobContentFingerprint('G1 X9\n');
+ok(G.jobRunGuardDecision({ jobActive: false, activeHash: null, incomingHash: fpJob.hash }) === 'allow', 'no active job -> allow');
+G.jobGuardNoteStart(fpJob, 'Big.gcode');
+ok(G.jobGuardCurrent() && G.jobGuardCurrent().fileName === 'Big.gcode' && G.jobGuardCurrent().hash === fpJob.hash, 'job start is recorded');
+ok(G.jobRunGuardDecision({ jobActive: true, activeHash: G.jobGuardCurrent().hash, incomingHash: fpJob.hash }) === 'block-duplicate', 'same file submitted while running -> block-duplicate');
+ok(G.jobRunGuardDecision({ jobActive: true, activeHash: G.jobGuardCurrent().hash, incomingHash: fpOther.hash }) === 'block-busy', 'different file submitted while running -> block-busy');
+ok(G.jobRunGuardDecision({ jobActive: false, activeHash: G.jobGuardCurrent().hash, incomingHash: fpJob.hash }) === 'allow', 'same file AFTER stop/finish (queue dumped) -> allowed as a fresh job');
+G.jobGuardNoteEnd();
+ok(G.jobGuardCurrent() === null, 'completion clears the record');
+ok(G.jobRunGuardDecision({ jobActive: false, activeHash: null, incomingHash: fpJob.hash }) === 'allow', 'after completion -> allow');
+
+// ---------------------------------------------------------------- L
+section('L. loaded-file line count (load-time display)');
+ok(M.countGcodeLines('') === 0, 'empty -> 0');
+ok(M.countGcodeLines('G1 X1') === 1, 'single unterminated line -> 1');
+ok(M.countGcodeLines('G1 X1\nG1 X2\n') === 2, 'two terminated lines -> 2');
+ok(M.countGcodeLines('G1 X1\nG1 X2') === 2, 'final unterminated line still counts');
+ok(M.countGcodeLines('G1 X1\r\nG1 X2\r\n') === 2, 'CRLF -> 2');
+ok(M.countGcodeLines(blockText) === 2000, 'generated 2000-line file -> 2000');
+
+// ---------------------------------------------------------------- M
+section('M. stopping point at a line (v2.0.2)');
+const mmLines = ['G21', 'G90', 'G0 X10 Y20 Z5', 'G1 X30 Y20', 'G1 Y40 Z2'];
+let pt = R.resumePointAtLine(mmLines, 3);
+ok(pt.line === 3 && pt.x === 10 && pt.y === 20 && pt.z === 5 && pt.safeZ === 5 && pt.units === 21, 'mm: line 3 -> X10 Y20 Z5, safeZ 5');
+pt = R.resumePointAtLine(mmLines, 5);
+ok(pt.x === 30 && pt.y === 40 && pt.z === 2 && pt.safeZ === 5, 'mm: line 5 -> X30 Y40 Z2, safeZ still 5');
+pt = R.resumePointAtLine(mmLines, 0);
+ok(pt.line === 0 && pt.x === 0 && pt.y === 0 && pt.z === 0 && pt.safeZ === null, 'line 0 -> origin, no safe Z seen');
+pt = R.resumePointAtLine(mmLines, 99);
+ok(pt.line === 5 && pt.x === 30 && pt.y === 40, 'line past end clamps to total');
+const inLines = ['G20', 'G90', 'G0 X1 Y2 Z0.5', 'G1 X2'];
+pt = R.resumePointAtLine(inLines, 3);
+ok(pt.x === 1 && pt.y === 2 && pt.z === 0.5 && pt.units === 20, 'inch: line 3 -> X1 Y2 Z0.5, units 20');
+pt = R.resumePointAtLine(inLines, 4);
+ok(pt.x === 2 && pt.y === 2 && pt.z === 0.5, 'inch: line 4 -> X2 Y2 Z0.5');
+const relLines = ['G21', 'G90', 'G0 X10 Y10', 'G91', 'G1 X5 Y-3', 'G90', 'G1 X20'];
+pt = R.resumePointAtLine(relLines, 5);
+ok(pt.x === 15 && pt.y === 7 && pt.z === 0, 'G91 segment: line 5 -> X15 Y7 (relative move applied)');
+pt = R.resumePointAtLine(relLines, 7);
+ok(pt.x === 20 && pt.y === 7, 'back to G90: line 7 -> X20 Y7');
+
+// ---------------------------------------------------------------- N
+section('N. reverse lookup: find line from position (v2.0.2)');
+const raster = ['G21', 'G90', 'G0 Z5', 'G0 X0 Y0', 'G1 Z-1 F100', 'G1 X100', 'G0 Z5', 'G0 Y10', 'G1 Z-1', 'G1 X0', 'G0 Z5', 'G0 Y20', 'G1 Z-1', 'G1 X100', 'G0 Z5'];
+let found = R.resumeFindLines(raster, { x: 0, y: 10, z: -1 });
+ok(found.total === 15 && found.candidates.length >= 1, 'row-2 end position yields candidates');
+ok(found.candidates[0].line === 10, 'top candidate is line 10 (end of raster row 2, before the retract) — got line ' + (found.candidates.length ? found.candidates[0].line : 'none'));
+ok(found.candidates[0].x === 0 && found.candidates[0].y === 10 && found.candidates[0].z === -1, 'candidate carries the matched position');
+found = R.resumeFindLines(raster, { x: 100, y: 0, z: -1 });
+ok(found.candidates.length >= 1 && found.candidates[0].line === 6, 'row-1 end (X100 Y0) -> top candidate line 6');
+found = R.resumeFindLines(raster, { x: 0.2, y: 10.1, z: -1 });
+ok(found.candidates.length >= 1 && found.candidates[0].line === 10, 'within-tolerance position (0.2, 10.1) still finds line 10');
+found = R.resumeFindLines(raster, { x: 55, y: 55, z: 0 });
+ok(found.candidates.length === 0, 'position nowhere in the file -> no candidates');
+const inRaster = ['G20', 'G90', 'G0 X0 Y0 Z0.2', 'G1 Z-0.04', 'G1 X4'];
+found = R.resumeFindLines(inRaster, { x: 101.6, y: 0, z: -1.016 });
+ok(found.candidates.length >= 1 && found.candidates[0].line === 5, 'inch file: mm DRO position (101.6, 0) converts and finds line 5');
+
+// ---------------------------------------------------------------- O
+section('O. archive-once record protection (v2.0.2)');
+fs.writeFileSync(banksFile, '{"version":1,"banks":{}}');
+const archDir = R.resumeArchiveStateOnce();
+ok(typeof archDir === 'string' && fs.existsSync(archDir), 'archive folder created: ' + archDir);
+ok(fs.existsSync(path.join(archDir, 'job-resume-state.json')) && fs.existsSync(path.join(archDir, 'job-resume-banks.json')) && fs.existsSync(path.join(archDir, 'job-log.json')), 'state, banks and log all copied into the archive');
+ok(fs.readFileSync(path.join(archDir, 'job-resume-banks.json'), 'utf8') === '{"version":1,"banks":{}}', 'archived copy matches the source bytes');
+ok(R.resumeArchiveStateOnce() === null, 'second call in the same launch is a no-op');
+ok(fs.readdirSync(path.join(tmp, 'archive')).length === 1, 'exactly one archive folder exists');
+
+// ---------------------------------------------------------------- P
+section('P. writer watchdog: stalled latch reset + flush (v2.0.2)');
+R.setPendingState(payload(9));
+R.setStuckWriter(Date.now() - 20000);
+ok(R.resumeWriterStalled(Date.now()) === true, 'latch in flight >10 s reads as stalled');
+ok(R.resumeWriterWatchdog(Date.now()) === true, 'watchdog fires on the stalled latch');
+ok(logs.some(function(l) { return l.indexOf('state writer stalled') >= 0; }), 'stall is logged');
+// ---------------------------------------------------------------- Q
+section('Q. frontend dialog scroll fix (app-index-v25.html)');
+const html25 = fs.readFileSync(path.join(__dirname, 'app-index-v25.html'), 'utf8');
+const html24 = fs.readFileSync(path.join(__dirname, 'app-index-v24.html'), 'utf8');
+ok(/\.dialog\s*\{[^}]*max-height:\s*calc\(100vh - 24px\)/.test(html25), 'dialogs are bounded to the viewport (max-height: calc(100vh - 24px))');
+ok(/\.dialog\s*\{[^}]*overflow-y:\s*auto/.test(html25), 'dialogs scroll vertically (wheel + scrollbar) when taller than the viewport');
+ok(/#resumeFindResults\s*\{[^}]*max-height:\s*180px/.test(html25), 'reverse-lookup candidate list is height-capped');
+ok(/#resumeFindResults\s*\{[^}]*overflow-y:\s*auto/.test(html25), 'reverse-lookup candidate list scrolls in place');
+ok(html25.indexOf('id="resumeJobBtn"') >= 0 && html25.indexOf('wizards/resume/resume.js') >= 0, 'resume entry points and wizard script include are unchanged');
+const stripped25 = html25.replace(/\n    <!-- SBL dialog scroll fix[\s\S]*?<\/style>\n/, '');
+ok(stripped25 === html24, 'app-index-v25 differs from v24 ONLY by the scroll-fix style block');
+
+
+// ---------------------------------------------------------------- R
+section('R. 3D rendering toggle (viewer-v6 / app-index-v27, v2.0.5)');
+const viewer6 = fs.readFileSync(path.join(__dirname, 'src', 'viewer-v6.js'), 'utf8');
+const html27 = fs.readFileSync(path.join(__dirname, 'app-index-v27.html'), 'utf8');
+const pkg25 = JSON.parse(fs.readFileSync(path.join(__dirname, 'src', 'package-v2.5.json'), 'utf8'));
+const main12 = fs.readFileSync(path.join(__dirname, 'src', 'main-v12.js'), 'utf8');
+const index22 = fs.readFileSync(path.join(__dirname, 'src', 'index-v22.js'), 'utf8');
+
+ok(index22.split('Quit SBL Control').length - 1 === 2, 'tray quit item renamed to "Quit SBL Control" (tray menu + dock menu)');
+ok(index22.indexOf('Quit OpenBuilds CONTROL') < 0, 'no "Quit OpenBuilds CONTROL" remains in index-v22');
+ok(index22.indexOf('title: "SBL Control Started"') >= 0 && index22.indexOf('content: "SBL Control has started successfully"') >= 0, 'tray balloon aligned to SBL Control');
+
+ok(pkg25.version === '2.0.5', 'package-v2.5.json reports version 2.0.5');
+ok(html27.indexOf('Struck By Lightning v2.0.5') >= 0 && html27.indexOf('build v2.0.5') >= 0, 'app-index-v27 header/title stamped v2.0.5');
+ok(main12.indexOf('var SBL_BUILD_LABEL = "Struck By Lightning v2.0.5";') >= 0, 'main-v12 window-title label stamped v2.0.5');
+ok(html27.indexOf('id="sblRenderingToggle"') >= 0, 'Viewer pane carries the rendering toggle control');
+ok(html27.indexOf('onchange="setViewerRendering(this.checked);"') >= 0, 'toggle is wired to setViewerRendering');
+ok(html27.indexOf('>3D Rendering</label>') >= 0, 'toggle is labelled "3D Rendering"');
+ok(html27.indexOf('id="sblRenderingOffMsg"') >= 0, 'Viewer pane carries the rendering-off placeholder');
+ok(html27.indexOf('id="sblRenderingToggle"') > html27.indexOf('id="tab-three"'), 'toggle lives inside the Viewer (tab-three) pane');
+
+const TB = '// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) BEGIN ---';
+const TE = '// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) END ---';
+const tbIdx = viewer6.indexOf(TB), teIdx = viewer6.indexOf(TE);
+ok(tbIdx >= 0 && teIdx > tbIdx, 'toggle block markers present in viewer-v6');
+const toggleBlock = viewer6.substring(tbIdx, teIdx + TE.length);
+
+const animIdx = viewer6.indexOf('function animate() {');
+const gateIdx = viewer6.indexOf('if (!viewerRenderingEnabled)', animIdx);
+const renderIdx = viewer6.indexOf('renderer.render(scene, camera)', animIdx);
+ok(animIdx >= 0 && gateIdx > animIdx && renderIdx > gateIdx, 'animate() checks the toggle before any renderer.render() call');
+ok(viewer6.indexOf('if (viewerTabActive)') >= 0, 'v4/v5 tab gating retained alongside the toggle');
+ok(viewer6.indexOf("localStorage.getItem('sbl3dRendering')") >= 0, 'toggle preference is read from localStorage');
+
+function makeToggleWorld(storedPref) {
+  const store = {};
+  if (storedPref !== undefined) { store.sbl3dRendering = storedPref; }
+  const localStorageStub = {
+    getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem: function(k, v) { store[k] = String(v); }
+  };
+  function makeEl() { return { checked: false, style: {} }; }
+  const els = {
+    sblRenderingToggle: makeEl(),
+    renderArea: makeEl(),
+    overlayimg: makeEl(),
+    sblRenderingOffMsg: makeEl()
+  };
+  const documentStub = { getElementById: function(id) { return els[id] || null; } };
+  const calls = { fix: 0, animate: 0, log: 0 };
+  const dollarStub = function(fn) { if (typeof fn === 'function') { fn(); } };
+  const toggleFactory = new Function('localStorage', 'document', '$', 'printLog', 'fixRenderSize', 'animate', 'renderer', 'pauseAnimation',
+    toggleBlock + '\nreturn { setViewerRendering: setViewerRendering, viewerRenderingInitFromStorage: viewerRenderingInitFromStorage, isEnabled: function() { return viewerRenderingEnabled; }, isLoopAlive: function() { return viewerAnimLoopAlive; } };');
+  const api = toggleFactory(localStorageStub, documentStub, dollarStub,
+    function() { calls.log++; },
+    function() { calls.fix++; },
+    function() { calls.animate++; },
+    {}, false);
+  return { api: api, els: els, store: store, calls: calls };
+}
+
+const w = makeToggleWorld(undefined);
+ok(w.api.isEnabled() === true, 'default (no stored pref): rendering ON');
+ok(w.els.sblRenderingToggle.checked === true, 'default: toggle shows ON');
+ok(w.els.renderArea.style.display === '' && w.els.sblRenderingOffMsg.style.display === 'none', 'default: canvas visible, placeholder hidden');
+w.api.setViewerRendering(false);
+ok(w.api.isEnabled() === false && w.store.sbl3dRendering === 'off', 'OFF persists to localStorage');
+ok(w.els.sblRenderingToggle.checked === false && w.els.renderArea.style.display === 'none' && w.els.sblRenderingOffMsg.style.display === '', 'OFF hides the canvas and shows the placeholder');
+w.api.setViewerRendering(true);
+ok(w.api.isEnabled() === true && w.store.sbl3dRendering === 'on', 'ON persists to localStorage');
+ok(w.els.renderArea.style.display === '' && w.els.sblRenderingOffMsg.style.display === 'none', 'ON restores the canvas and hides the placeholder');
+ok(w.calls.fix >= 1 && w.calls.animate >= 1, 'ON re-fits the renderer and restarts the render loop');
+
+const w2 = makeToggleWorld('off');
+ok(w2.api.isEnabled() === false, 'stored pref OFF: rendering starts OFF after relaunch');
+ok(w2.els.renderArea.style.display === 'none' && w2.els.sblRenderingOffMsg.style.display === '', 'stored pref OFF: canvas starts hidden, placeholder shown');
+
+
+// ---------------------------------------------------------------- S
+section('S. Macro run confirmation (macros-v2 / keyboard-v2, v2.0.6)');
+const macros2 = fs.readFileSync(path.join(__dirname, 'src', 'macros-v2.js'), 'utf8');
+const keyboard2 = fs.readFileSync(path.join(__dirname, 'src', 'keyboard-v2.js'), 'utf8');
+const pkg26 = JSON.parse(fs.readFileSync(path.join(__dirname, 'src', 'package-v2.6.json'), 'utf8'));
+const main13 = fs.readFileSync(path.join(__dirname, 'src', 'main-v13.js'), 'utf8');
+const html28 = fs.readFileSync(path.join(__dirname, 'app-index-v28.html'), 'utf8');
+
+ok(pkg26.version === '2.0.6', 'package-v2.6.json reports version 2.0.6');
+ok(main13.indexOf('var SBL_BUILD_LABEL = "Struck By Lightning v2.0.6";') >= 0, 'main-v13 window-title label stamped v2.0.6');
+ok(html28.indexOf('Struck By Lightning v2.0.6') >= 0 && html28.indexOf('build v2.0.6') >= 0, 'app-index-v28 header/title stamped v2.0.6');
+ok(html28.indexOf('Struck By Lightning v2.0.5') < 0 && html28.indexOf('build v2.0.5') < 0, 'no stale v2.0.5 user-visible labels in app-index-v28');
+
+ok(macros2.split('onclick="runMacro(buttonsarray[').length - 1 === 2, 'both macro button types route through runMacro');
+ok(macros2.indexOf('onclick="sendGcode(') < 0, 'no macro button sends G-code directly anymore');
+ok(macros2.indexOf('onclick="runJsMacro(') < 0, 'no macro button calls the old ungated runJsMacro path');
+ok(macros2.indexOf('WHY THIS EXISTS') >= 0 && macros2.indexOf('kinda dangerous') >= 0, 'macros-v2 carries the WHY annotation (Dennis, Dec 11 2026)');
+ok(macros2.indexOf('id="sblMacroConfirmToggle"') >= 0 && macros2.indexOf('onchange="setMacroConfirm(this.checked);"') >= 0, 'Macros tab carries the confirm setting switch wired to setMacroConfirm');
+ok(macros2.indexOf('>Confirm before running a macro</label>') >= 0, 'setting switch is labelled "Confirm before running a macro"');
+ok(keyboard2.indexOf('runMacro(macro);') >= 0, 'keyboard shortcuts route through runMacro');
+ok(keyboard2.indexOf('sendGcode(macro.gcode)') < 0 && keyboard2.indexOf('executeJS(macro.javascript)') < 0, 'keyboard.js no longer executes macros directly');
+
+const MCB = '// --- SBL Macro Run Confirmation (macros-v2, v2.0.6, Dec 11 2026) BEGIN ---';
+const MCE = '// --- SBL Macro Run Confirmation (macros-v2, v2.0.6, Dec 11 2026) END ---';
+const mbIdx = macros2.indexOf(MCB), meIdx = macros2.indexOf(MCE);
+ok(mbIdx >= 0 && meIdx > mbIdx, 'macro-confirm block markers present in macros-v2');
+const macroBlock = macros2.substring(mbIdx, meIdx + MCE.length);
+
+function makeMacroWorld(storedPref) {
+  const store = {};
+  if (storedPref !== undefined) { store.sblMacroConfirm = storedPref; }
+  const localStorageStub = {
+    getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+    setItem: function(k, v) { store[k] = String(v); }
+  };
+  const toggleEl = { checked: false };
+  const documentStub = { getElementById: function(id) { return id === 'sblMacroConfirmToggle' ? toggleEl : null; } };
+  const calls = { sent: [], js: [], dialogs: [], toasts: 0, logs: 0 };
+  const MetroStub = {
+    dialog: { create: function(cfg) { calls.dialogs.push(cfg); } },
+    toast: { create: function() { calls.toasts++; } }
+  };
+  const dollarStub = function(fn) { if (typeof fn === 'function') { fn(); } };
+  const factory = new Function('localStorage', 'document', 'Metro', '$', 'printLog', 'sendGcode', 'executeJS',
+    macroBlock + '\nreturn { runMacro: runMacro, setMacroConfirm: setMacroConfirm, isEnabled: function() { return macroConfirmEnabled; } };');
+  const api = factory(localStorageStub, documentStub, MetroStub, dollarStub,
+    function() { calls.logs++; },
+    function(g) { calls.sent.push(g); },
+    function(j) { calls.js.push(j); });
+  return { api: api, calls: calls, store: store, toggleEl: toggleEl };
+}
+function dialogRun(cfg) { cfg.actions[1].onclick(); }
+function dialogCancel(cfg) { cfg.actions[0].onclick(); }
+
+const gMacro = { title: 'Park Position', codetype: 'gcode', gcode: 'G0 Z10\nG0 X0 Y0' };
+const jMacro = { title: 'Probe Z', codetype: 'javascript', javascript: 'sendGcode("G38.2 Z-10");' };
+const aMacro = { title: 'Boot Helper', codetype: 'javascript', javascript: 'var x = 1;', jsrunonstartup: true };
+
+const mw = makeMacroWorld(undefined);
+ok(mw.api.isEnabled() === true, 'macro confirm defaults ON (no stored pref)');
+ok(mw.toggleEl.checked === true, 'default: Macros-tab switch shows ON');
+
+mw.api.runMacro(gMacro);
+ok(mw.calls.dialogs.length === 1 && mw.calls.sent.length === 0, 'gcode macro: confirmation dialog shown first, nothing sent');
+ok(mw.calls.dialogs[0].content.indexOf("Run macro '") >= 0 && mw.calls.dialogs[0].content.indexOf('Park Position') >= 0, 'dialog asks "Run macro \'Park Position\'?"');
+ok(mw.calls.dialogs[0].actions[0].caption === 'Cancel' && mw.calls.dialogs[0].actions[1].caption === 'Run', 'dialog offers Cancel / Run');
+dialogCancel(mw.calls.dialogs[0]);
+ok(mw.calls.sent.length === 0, 'Cancel: nothing is sent to the machine');
+mw.api.runMacro(gMacro);
+dialogRun(mw.calls.dialogs[1]);
+ok(mw.calls.sent.length === 1 && mw.calls.sent[0] === gMacro.gcode, 'Run: the macro G-code is sent');
+
+const mw2 = makeMacroWorld(undefined);
+mw2.api.runMacro(jMacro);
+ok(mw2.calls.dialogs.length === 1 && mw2.calls.js.length === 0, 'javascript macro: confirmation dialog shown first, nothing executed');
+dialogCancel(mw2.calls.dialogs[0]);
+ok(mw2.calls.js.length === 0, 'Cancel: javascript macro does not execute');
+mw2.api.runMacro(jMacro);
+dialogRun(mw2.calls.dialogs[1]);
+ok(mw2.calls.js.length === 1 && mw2.calls.js[0] === jMacro.javascript, 'Run: the macro JavaScript executes');
+mw2.api.runMacro(aMacro);
+ok(mw2.calls.dialogs.length === 2 && mw2.calls.js.length === 1 && mw2.calls.toasts === 1, 'autorun macro: refused with toast, no dialog, no execution (behavior unchanged)');
+
+const mw3 = makeMacroWorld(undefined);
+mw3.api.setMacroConfirm(false);
+ok(mw3.api.isEnabled() === false && mw3.store.sblMacroConfirm === 'off', 'turning the setting OFF persists to localStorage');
+ok(mw3.toggleEl.checked === false, 'setting OFF: Macros-tab switch shows OFF');
+mw3.api.runMacro(gMacro);
+ok(mw3.calls.dialogs.length === 0 && mw3.calls.sent.length === 1, 'setting OFF: gcode macro runs immediately, no dialog');
+mw3.api.runMacro(jMacro);
+ok(mw3.calls.dialogs.length === 0 && mw3.calls.js.length === 1, 'setting OFF: javascript macro runs immediately, no dialog');
+mw3.api.setMacroConfirm(true);
+ok(mw3.api.isEnabled() === true && mw3.store.sblMacroConfirm === 'on', 'turning the setting back ON persists');
+
+const mw4 = makeMacroWorld('off');
+ok(mw4.api.isEnabled() === false && mw4.toggleEl.checked === false, 'stored pref OFF: gate starts OFF after relaunch');
+mw4.api.runMacro(gMacro);
+ok(mw4.calls.dialogs.length === 0 && mw4.calls.sent.length === 1, 'stored pref OFF: macros run immediately after relaunch');
+
+
+// ---------------------------------------------------------------- T
+section('T. Defect 1: alarm stop classification (index-v23 / websocket-v20)');
+const idx23 = fs.readFileSync(path.join(__dirname, 'src', 'index-v29.js'), 'utf8');
+const ws20 = fs.readFileSync(path.join(__dirname, 'src', 'websocket-v20.js'), 'utf8');
+const main14 = fs.readFileSync(path.join(__dirname, 'src', 'main-v14.js'), 'utf8');
+const viewer7 = fs.readFileSync(path.join(__dirname, 'src', 'viewer-v7.js'), 'utf8');
+const html29 = fs.readFileSync(path.join(__dirname, 'app-index-v29.html'), 'utf8');
+const DB = '// --- Line-Number Domains + Job-End Decision (index-v23, v3.0, Dec 11 2026) BEGIN ---';
+const DE = '// --- Line-Number Domains + Job-End Decision (index-v23, v3.0, Dec 11 2026) END ---';
+const dbIdx = idx23.indexOf(DB), deIdx = idx23.indexOf(DE);
+ok(dbIdx >= 0 && deIdx > dbIdx, 'job-end decision block markers present in index-v23');
+const domainBlock = idx23.substring(dbIdx, deIdx + DE.length);
+const domainFn = new Function(domainBlock + '\nreturn { resumeJobEndDecision: resumeJobEndDecision, resumeOriginalLineFor: resumeOriginalLineFor };');
+const DD = domainFn();
+ok(DD.resumeJobEndDecision(false, 387003) === 'finished', 'no alarm + queue drained = finished');
+ok(DD.resumeJobEndDecision(true, 387003) === 'interrupted', 'alarm + queue drained = INTERRUPTED (the Dec 11 defect)');
+ok(DD.resumeJobEndDecision(true, 1) === 'failed-empty', 'alarm + near-empty queue = failed-empty (stock empty-queue path)');
+ok(DD.resumeJobEndDecision(false, 0) === 'failed-empty', 'empty queue = failed-empty');
+ok(idx23.indexOf('resumeAlarmStopPending = true;') >= 0, 'the ALARM parse sets the alarm-stop flag while a job is banked');
+const intBranch = idx23.substring(idx23.indexOf("if (endDecision === 'interrupted') {"), idx23.indexOf("} else if (endDecision === 'finished') {"));
+ok(intBranch.indexOf("resumeJobLog('interrupted'") >= 0, 'interrupted end: the job log records interrupted, not finished');
+ok(intBranch.indexOf('resumeWriteState(true)') >= 0 && intBranch.indexOf('resumeCaptureClear') < 0, 'interrupted end: the bank is KEPT (written, never cleared)');
+ok(intBranch.indexOf('interrupted: true') >= 0, 'interrupted end: jobComplete tells the frontend it was interrupted');
+const finBranch = idx23.substring(idx23.indexOf("} else if (endDecision === 'finished') {"), idx23.indexOf('status.comms.connectionStatus = 2; // finished'));
+ok(finBranch.indexOf("projectsNoteStepOutcome('finished'") >= 0 && finBranch.indexOf('projectsNoteStepOutcome') < finBranch.indexOf('resumeCaptureClear'), 'finished end: the project step outcome is recorded BEFORE the queue snapshot is cleared');
+const jcIdx = ws20.indexOf('socket.on("jobComplete"');
+const jcHead = ws20.substring(jcIdx, jcIdx + 6000);
+ok(jcHead.indexOf('data.interrupted') >= 0 && jcHead.indexOf('data.interrupted') < jcHead.indexOf('storeJob('), 'frontend: an interrupted jobComplete short-circuits before any completion treatment');
+ok(jcHead.indexOf('JOB INTERRUPTED') >= 0, 'frontend: an interrupted job is announced as interrupted, never [JOB COMPLETE]');
+
+// ---------------------------------------------------------------- U
+section('U. Defect 3: line-number domains (index-v23 / websocket-v20)');
+ok(DD.resumeOriginalLineFor(71481, 102574) === 174055, 'queue line + origin offset = the original-file line (the Dec 11 numbers)');
+ok(DD.resumeOriginalLineFor(10, null) === null && DD.resumeOriginalLineFor('x', 5) === null, 'original-line math refuses non-numbers');
+ok(idx23.indexOf("lineDomain: 'file'") >= 0, 'fresh captures are file-domain');
+ok((idx23.split("lineDomain: 'queue'").length - 1) === 2, 'guided + manual resumes re-capture as queue-domain');
+ok(idx23.indexOf('status.comms.resumeLineDomain = state.lineDomain;') >= 0, 'the domain is published in the broadcast status');
+ok(idx23.indexOf('originLineOffset: plan.restartIndex - plan.preamble.length') >= 0, 'the origin offset comes from the restart plan');
+ok(ws20.indexOf("comms.resumeLineDomain === 'queue'") >= 0 && ws20.indexOf('Find line from current position') >= 0, 'guided dialog: queue-domain banks steer to Find-line-from-position');
+ok(ws20.indexOf('resumeRecoveryDomainNote') >= 0, 'recovery prompt labels the domain too');
+
+// ---------------------------------------------------------------- V
+section('V. Projects engine (projects-engine-v1 + sql.js, v3.0)');
+const engineMod = require(path.join(__dirname, 'src', 'projects-engine-v1.js'));
+ok(typeof engineMod.createEngine === 'function', 'engine module loads');
+const blankRule = engineMod.computeRequiredBlank({ l: 20, w: 15, t: 0.75 });
+ok(blankRule.l === 21 && blankRule.w === 16 && blankRule.tMin === 0.75, 'blank rule: finished +1in each way, minimum thickness = finished thickness');
+const blankOver = engineMod.computeRequiredBlank({ l: 20, w: 15, t: 0.75 }, { l: 24, w: 18, tMin: 1 });
+ok(blankOver.l === 24 && blankOver.w === 18 && blankOver.tMin === 1, 'blank rule: a per-project override wins');
+ok(engineMod.formatProjectId(7) === 'PRJ-0007' && engineMod.parseProjectIdNum('PRJ-0042') === 42, 'project IDs format/parse (PRJ-0001...)');
+ok(engineMod.isFlattenStepName('Surfacing pass') === true && engineMod.isFlattenStepName('Roughing') === false, 'flatten steps are detected by name');
+ok(engineMod.sanitizeFolderName('A/B:C') === 'A B C', 'folder names are sanitized');
+
+async function runEngineTests() {
+  const etmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sbl-projects-harness-'));
+  const estate = path.join(etmp, 'state');
+  const eroot = path.join(etmp, 'root');
+  fs.mkdirSync(estate);
+  fs.mkdirSync(eroot);
+  const stepA = path.join(etmp, 'rough.gcode');
+  fs.writeFileSync(stepA, 'G1 X1\nM30\n');
+  const stepB = path.join(etmp, 'finish.gcode');
+  fs.writeFileSync(stepB, 'G1 X2\nM30\n');
+  const eng = engineMod.createEngine();
+  await eng.init({ stateDir: estate, log: function() {} });
+  ok(eng.getConfig().dbReady === true, 'engine init: database ready');
+  ok(eng.getConfig().projectsRoot === null, 'engine init: no root until Dennis picks one');
+  eng.setRoot(eroot);
+  ok(eng.getConfig().projectsRoot === eroot, 'setRoot records the Projects folder');
+  const c1 = eng.createProject({ name: 'Crest', description: 'plaque', kind: 'Plaque', species: 'Red Oak', finished: { l: 20, w: 15, t: 0.75 }, blankOverride: null, zZeroReference: 'material-top', starred: true, steps: [{ name: 'Roughing', path: stepA, toolNote: '1/4 EM' }, { name: 'Finish', path: stepB, toolNote: '' }], photoPath: null });
+  ok(c1.manifest.id === 'PRJ-0001', 'first project is PRJ-0001');
+  ok(c1.manifest.requiredBlank.l === 21 && c1.manifest.requiredBlank.w === 16 && c1.manifest.requiredBlank.tMin === 0.75, 'manifest carries the ruled blank');
+  ok(c1.manifest.steps[0].file === '01 - Roughing.gcode' && c1.manifest.steps[1].file === '02 - Finish.gcode', 'steps copied in order with NN - Name names');
+  ok(fs.existsSync(path.join(c1.folder, 'project.json')), 'manifest written into the project folder');
+  const c2 = eng.createProject({ name: 'Tray', description: '', kind: 'Tray', species: 'Maple', finished: { l: 12, w: 8, t: 0.5 }, blankOverride: { l: 14, w: 10, tMin: 0.6 }, zZeroReference: 'wasteboard', starred: false, steps: [{ name: 'Pocket', path: stepA, toolNote: '' }], photoPath: null });
+  ok(c2.manifest.id === 'PRJ-0002', 'second project is PRJ-0002');
+  ok(c2.manifest.requiredBlank.l === 14 && c2.manifest.requiredBlank.tMin === 0.6, 'per-project blank override is stored');
+  const list = eng.listProjects({});
+  ok(list.length === 2 && list[0].id === 'PRJ-0001', 'list: starred project first');
+  ok(eng.listProjects({ query: 'tray' }).length === 1, 'list: text search filters');
+  ok(eng.listProjects({ kind: 'plaque' }).length === 1, 'list: kind filter (case-insensitive)');
+  ok(eng.listProjects({ species: 'oak' }).length === 1, 'list: species filter');
+  ok(eng.openProject('PRJ-0001').mismatches.length === 0, 'open: untouched steps verify clean');
+  fs.appendFileSync(path.join(c1.folder, '02 - Finish.gcode'), 'G1 X9\n');
+  const tampered = eng.openProject('PRJ-0001');
+  ok(tampered.mismatches.length === 1 && tampered.mismatches[0].order === 2, 'open: a changed step file is flagged (design Q4)');
+  let threw = false;
+  try { eng.loadStep('PRJ-0001', 2); } catch (e) { threw = true; }
+  ok(threw, 'run: a changed step refuses to load until Dennis decides');
+  eng.declineChangedStep('PRJ-0001', 2);
+  threw = false;
+  try { eng.loadStep('PRJ-0001', 2); } catch (e) { threw = /blocked/i.test(e.message); }
+  ok(threw, 'decline: the step stays blocked from running');
+  const acc = eng.acceptChangedStep('PRJ-0001', 2);
+  ok(acc.oldIdentity.fileName === '02 - Finish.gcode' && acc.oldIdentity.fileSize !== eng.openProject('PRJ-0001').project.steps[1].fileSize, 'accept: returns the OLD identity so its resume bank can be cleared');
+  ok(eng.openProject('PRJ-0001').mismatches.length === 0, 'accept: the manifest adopts the changed file');
+  ok(eng.loadStep('PRJ-0001', 2).content.indexOf('G1 X9') >= 0, 'accept: the step loads again');
+  threw = false;
+  try { eng.setZZero('PRJ-0001', 'somewhere'); } catch (e) { threw = true; }
+  ok(threw, 'z-zero: an invalid reference is refused');
+  eng.setZZero('PRJ-0001', 'wasteboard');
+  ok(eng.openProject('PRJ-0001').project.zZeroReference === 'wasteboard', 'z-zero: a corrected reference is recorded');
+  const run1 = eng.startRun('PRJ-0001', { blankThickness: 0.5, speciesUsed: 'Walnut', flattened: false });
+  ok(run1.belowMin === true, 'carve-again: a blank below the minimum warns (never blocks)');
+  ok(run1.needsWizard === true && run1.firstOrder === 1, 'carve-again: unflattened blank + no flatten step -> surfacing wizard');
+  eng.armWizardCapture('PRJ-0001');
+  const wiz = eng.noteWizardJobFinished('G1 Z5\nM30\n');
+  ok(wiz && wiz.fileName === '01 - Flatten.gcode', 'wizard: the surfacing pass is saved as step 01');
+  const afterWiz = eng.openProject('PRJ-0001').project;
+  ok(afterWiz.steps.length === 3 && afterWiz.steps[0].name === 'Flatten' && afterWiz.steps[1].file === '02 - Roughing.gcode' && afterWiz.steps[2].file === '03 - Finish.gcode', 'wizard: existing steps renumber behind the new flatten step');
+  eng.noteStepStarted('PRJ-0001', 2);
+  let outc = eng.noteStepOutcome({ fileName: '02 - Roughing.gcode', fileSize: afterWiz.steps[1].fileSize, outcome: 'finished', elapsedMs: 600000 });
+  ok(outc && outc.order === 2 && outc.runCompleted === false, 'outcome: a finished step is recorded against the run');
+  eng.noteStepStarted('PRJ-0001', 3);
+  outc = eng.noteStepOutcome({ fileName: '03 - Finish.gcode', fileSize: afterWiz.steps[2].fileSize, outcome: 'finished', elapsedMs: 300000 });
+  ok(outc && outc.runCompleted === true, 'outcome: the run completes when every step is done');
+  const doneProj = eng.openProject('PRJ-0001').project;
+  ok(doneProj.runs.length === 1 && doneProj.runs[0].completed === true && doneProj.runs[0].totalSeconds === 900, 'run record: total time is the sum of the step times');
+  ok(doneProj.runs[0].speciesUsed === 'Walnut' && doneProj.species === 'Red Oak', 'species: as-proven stays on the record; the substitution lives in the run history only (design Q8)');
+  ok(doneProj.runs[0].blankThickness === 0.5, 'run record: the actual blank thickness Dennis entered is kept');
+  const run2 = eng.startRun('PRJ-0002', { blankThickness: 0.75, speciesUsed: '', flattened: true });
+  ok(run2.belowMin === false && run2.needsWizard === false, 'carve-again: flattened blank with adequate thickness needs no wizard and no warning');
+  eng.noteStepStarted('PRJ-0002', 1);
+  outc = eng.noteStepOutcome({ fileName: '01 - Pocket.gcode', fileSize: null, outcome: 'stopped', elapsedMs: 60000 });
+  ok(outc && outc.runCompleted === false, 'outcome: a stopped step does not complete the run');
+  ok(eng.openProject('PRJ-0002').project.steps[0].status === 'stopped', 'outcome: the step is marked stopped');
+  fs.rmSync(c2.folder, { recursive: true, force: true });
+  ok(eng.rebuild() === 1, 'rebuild: the database re-indexes from the manifests on disk');
+  const c3 = eng.createProject({ name: 'Sign', description: '', kind: 'Sign', species: 'Pine', finished: { l: 10, w: 5, t: 0.5 }, blankOverride: null, zZeroReference: 'material-top', starred: false, steps: [{ name: 'Cut', path: stepA, toolNote: '' }], photoPath: null });
+  ok(c3.manifest.id === 'PRJ-0003', 'IDs are never reused, even after a project is deleted');
+  const dbFile = path.join(estate, 'carve-database.sqlite');
+  ok(fs.readFileSync(dbFile).slice(0, 15).toString('latin1') === 'SQLite format 3', 'the carve database is a genuine SQLite file');
+  fs.unlinkSync(dbFile);
+  const eng2 = engineMod.createEngine();
+  await eng2.init({ stateDir: estate, log: function() {} });
+  ok(eng2.listProjects({}).length === 2, 'a lost database is rebuilt from the project folders (manifests are the truth)');
+  fs.rmSync(etmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- W
+section('W. Section 6.1: rendering auto-suspend (viewer-v7)');
+const TB7 = '// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) BEGIN ---';
+const TE7 = '// --- SBL 3D Rendering Toggle (viewer-v6, v2.0.5, Dec 11 2026) END ---';
+const AB = '// --- SBL 3D Rendering Auto-Suspend (viewer-v7, v3.0, Dec 11 2026) BEGIN ---';
+const AE = '// --- SBL 3D Rendering Auto-Suspend (viewer-v7, v3.0, Dec 11 2026) END ---';
+ok(viewer7.indexOf(TB7) >= 0 && viewer7.indexOf(AB) > viewer7.indexOf(TB7), 'viewer-v7 carries the manual toggle + the auto-suspend block');
+const viewerBlocks = viewer7.substring(viewer7.indexOf(TB7), viewer7.indexOf(TE7) + TE7.length) + '\n' + viewer7.substring(viewer7.indexOf(AB), viewer7.indexOf(AE) + AE.length);
+function makeViewerWorld() {
+  const els = {};
+  const documentStub = { getElementById: function(id) { if (!els[id]) { els[id] = { style: {}, checked: false }; } return els[id]; } };
+  const store = {};
+  const localStorageStub = { getItem: function(k) { return k in store ? store[k] : null; }, setItem: function(k, v) { store[k] = String(v); } };
+  const calls = { animate: 0, logs: 0 };
+  const factory = new Function('document', 'localStorage', '$', 'printLog', 'fixRenderSize', 'renderer', 'pauseAnimation', 'animate',
+    viewerBlocks + '\nreturn { started: sblViewerJobStarted, ended: sblViewerJobEnded, effective: viewerRenderingEffective, setManual: setViewerRendering, isSuspended: function() { return viewerAutoSuspended; } };');
+  const api = factory(documentStub, localStorageStub, function() {}, function() { calls.logs++; }, function() {}, {}, false, function() { calls.animate++; });
+  return { api: api, calls: calls, els: els };
+}
+const vw = makeViewerWorld();
+ok(vw.api.effective() === true, 'idle: rendering effective (manual ON, not suspended)');
+vw.api.started();
+ok(vw.api.isSuspended() === true && vw.api.effective() === false, 'job start: rendering auto-suspends');
+ok(vw.els['sblRenderingPausedMsg'].style.display === '', 'job start: the paused message shows');
+vw.api.started();
+ok(vw.api.isSuspended() === true, 'job start is idempotent');
+vw.api.ended();
+ok(vw.api.isSuspended() === false && vw.api.effective() === true, 'job end: rendering restores');
+ok(vw.calls.animate === 1, 'job end: the render loop restarts exactly once');
+ok(vw.els['sblRenderingPausedMsg'].style.display === 'none', 'job end: the paused message hides');
+vw.api.ended();
+ok(vw.calls.animate === 1, 'job end is a no-op when not suspended (the status mirror may call it freely)');
+const vw2 = makeViewerWorld();
+vw2.api.setManual(false);
+vw2.api.started();
+vw2.api.ended();
+ok(vw2.calls.animate === 0 && vw2.api.effective() === false, 'manual OFF wins: a job cycle never restarts rendering');
+const vw3 = makeViewerWorld();
+vw3.api.started();
+vw3.api.setManual(true);
+ok(vw3.calls.animate === 0 && vw3.api.effective() === false, 'manual ON mid-job does not defeat the suspend');
+ok(viewer7.indexOf('if (!viewerRenderingEffective())') >= 0, 'animate() gates on the effective state');
+ok(ws20.indexOf('sblViewerJobEnded()') >= 0 && main14.indexOf('sblViewerJobStarted()') >= 0, 'start/end hooks are wired (main runJobFile + websocket jobComplete)');
+
+// ---------------------------------------------------------------- X
+section('X. Section 6.2: mini DRO (minidro-v4.html / index-v29 / app-index-v29)');
+const minidro = fs.readFileSync(path.join(__dirname, 'src', 'minidro-v4.html'), 'utf8');
+ok(minidro.indexOf("socket.on('status'") >= 0 && minidro.indexOf('machine.position') >= 0, 'mini DRO: position comes from the status stream (work position)');
+ok(minidro.indexOf("socket.emit('feedOverride', v)") >= 0, 'mini DRO: the feed slider emits the standard feedOverride event');
+ok(minidro.indexOf('min="10" max="200" step="5"') >= 0, 'mini DRO: slider range 10-200 step 5');
+ok(minidro.indexOf("emit('pause', true)") >= 0 && minidro.indexOf("emit('resume', true)") >= 0 && minidro.indexOf("emit('stop'") < 0, 'mini DRO: Pause + Resume controls present (Dennis reversed the Dec 11 no-buttons ruling, Dec 12 2026); still NO stop control');
+ok(idx23.indexOf("socket.on('toggleMiniDro'") >= 0 && idx23.indexOf('/minidro.html') >= 0, 'server: mini DRO window + toggle event exist');
+ok(idx23.indexOf('alwaysOnTop: true') >= 0 && idx23.indexOf('minidro-bounds.json') >= 0, 'server: window is always-on-top with persisted bounds');
+ok(html29.indexOf('onclick="toggleMiniDro()"') >= 0 && html29.indexOf('onclick="openProjectsDialog()"') >= 0, 'ribbon: Projects + Mini DRO buttons present');
+ok(html29.indexOf('js/projects.js') >= 0, 'app page loads projects.js');
+ok(html29.indexOf('id="sblRenderingPausedMsg"') >= 0, 'app page carries the rendering-paused message');
+
+// ---------------------------------------------------------------- Y
+section('Y. v3.1.8 stamps — no stale labels');
+const pkg31 = JSON.parse(fs.readFileSync(path.join(__dirname, 'src', 'package-v3.1.8.json'), 'utf8'));
+const main15 = fs.readFileSync(path.join(__dirname, 'src', 'main-v25.js'), 'utf8');
+const html30 = fs.readFileSync(path.join(__dirname, 'app-index-v41.html'), 'utf8');
+ok(pkg31.version === '3.1.8', 'package-v3.1.8.json reports version 3.1.8');
+ok(main15.indexOf('var SBL_BUILD_LABEL = "Struck By Lightning v3.1.8";') >= 0, 'main-v25 window label stamped v3.1.8');
+ok(html30.indexOf('Struck By Lightning v3.1.8') >= 0 && html30.indexOf('build v3.1.8') >= 0, 'app-index-v41 header/title stamped v3.1.8');
+ok(html30.indexOf('Struck By Lightning v3.1.7') < 0 && html30.indexOf('build v3.1.7') < 0 && main15.indexOf('Struck By Lightning v3.1.7') < 0, 'no stale v3.1.7 user-visible labels (the v2.0.3 lesson)');
+ok(idx23.indexOf("require('./projects-engine.js')") >= 0 && idx23.indexOf("socket.on('projectsLoadStep'") >= 0, 'server wires the projects engine + socket contract');
+const projectsUi = fs.readFileSync(path.join(__dirname, 'src', 'projects-v1.js'), 'utf8');
+ok(projectsUi.indexOf('function openProjectsDialog()') >= 0, 'projects.js provides the ribbon entry point');
+
+// ---------------------------------------------------------------- Z
+section('Z. Defect 2: queue loader retry/fallback + fd-leak fix (index-v23)');
+const LB = '// --- Resume Queue Loader (index-v23, v3.0, Dec 11 2026) BEGIN -------';
+const LE = '// --- Resume Queue Loader (index-v23, v3.0, Dec 11 2026) END ---------';
+ok(idx23.indexOf(LB) >= 0 && idx23.indexOf(LE) > idx23.indexOf(LB), 'queue loader block markers present');
+const loaderBlock = idx23.substring(idx23.indexOf(LB), idx23.indexOf(LE) + LE.length);
+function makeLoaderWorld(readImpl) {
+  const fakeFs = {
+    statSync: function() { return { mtimeMs: 4242, size: 11 }; },
+    readFileSync: readImpl
+  };
+  const factory = new Function('fs', 'resumeQueueFile', 'resumePointCacheKey', 'resumePointCacheLines', 'debug_log',
+    loaderBlock + '\nreturn { load: resumeLoadQueueLinesCached, friendly: resumeFriendlyReadError, setCache: function(lines) { resumePointCacheLines = lines; } };');
+  return factory(fakeFs, '/tmp/queue.txt', null, null, function() {});
+}
+let readCalls = 0;
+const lw1 = makeLoaderWorld(function() { readCalls++; return 'a\nb\nc'; });
+ok(lw1.load().length === 3 && readCalls === 1, 'loader: a single read serves the walk-through');
+ok(lw1.load().length === 3 && readCalls === 1, 'loader: the second call is served from the cache (no re-read)');
+readCalls = 0;
+const lw2 = makeLoaderWorld(function() { readCalls++; if (readCalls === 1) { const e = new Error('EMFILE: too many open files'); e.code = 'EMFILE'; throw e; } return 'x\ny'; });
+ok(lw2.load().length === 2 && readCalls === 2, 'loader: an EMFILE read is retried once and succeeds');
+const lw3 = makeLoaderWorld(function() { const e = new Error('EMFILE: too many open files, open queue'); e.code = 'EMFILE'; throw e; });
+lw3.setCache(['cached1', 'cached2']);
+let lw3Lines = null;
+try { lw3Lines = lw3.load(); } catch (e3) {}
+ok(lw3Lines && lw3Lines[0] === 'cached1', 'loader: persistent EMFILE falls back to the cached copy');
+const lw4 = makeLoaderWorld(function() { const e = new Error('EMFILE: too many open files, open queue'); e.code = 'EMFILE'; throw e; });
+let lw4Err = '';
+try { lw4.load(); } catch (e4) { lw4Err = e4.message; }
+ok(lw4Err.indexOf('too many files are open') >= 0 && lw4Err.indexOf('EMFILE') < 0, 'loader: with no cache, the operator gets a human message, never raw EMFILE');
+ok(lw4.friendly(new Error('ENOENT: no such file')).indexOf('no saved job file') >= 0, 'friendly errors: a missing queue file is explained plainly');
+ok(idx23.indexOf('resumeFriendlyReadError(pointErr)') >= 0 && idx23.indexOf('resumeFriendlyReadError(findErr)') >= 0, 'walk-through handlers map errors through the friendly phrasing');
+const rfv = idx23.substring(idx23.indexOf('function resumeFileLooksValid'), idx23.indexOf('function resumeFileLooksValid') + 1500);
+ok(rfv.indexOf('try {') >= 0 && rfv.indexOf('finally') > rfv.indexOf('fs.readSync'), 'resumeFileLooksValid: the descriptor close sits in a finally (the EMFILE leak)');
+
+
+// ---------------------------------------------------------------- AA
+section('AA. v3.1: mini DRO progress + units mirror + minimize popup (index-v29 / minidro-v4 / jog-v3 / app-index-v41)');
+const JB = '// --- SBL Job Progress (index-v24, v3.1, Dec 12 2026) BEGIN ----------';
+const JE = '// --- SBL Job Progress (index-v24, v3.1, Dec 12 2026) END ------------';
+ok(idx23.indexOf(JB) >= 0 && idx23.indexOf(JE) > idx23.indexOf(JB), 'job progress block markers present in index-v24');
+const jobBlock = idx23.substring(idx23.indexOf(JB), idx23.indexOf(JE) + JE.length);
+const jobFn = new Function(jobBlock + '\nreturn { compute: sblJobProgressCompute };');
+const JP = jobFn().compute;
+let jp = JP(0, 0, false, 100000);
+ok(jp.active === false && jp.percent === 0 && jp.etaMs === null, 'progress: no queue = inactive (dashes on the panel)');
+jp = JP(500, 1000, false, 100000);
+ok(jp.active === false, 'progress: no job clock = inactive even with a queue present');
+jp = JP(0, 1000, 100000, 160000);
+ok(jp.active === true && jp.percent === 0 && jp.etaMs === null && jp.elapsedMs === 60000, 'progress: started, nothing executed yet = 0% and no estimate');
+jp = JP(250, 1000, 100000, 160000);
+ok(jp.active === true && jp.percent === 25 && jp.elapsedMs === 60000 && jp.etaMs === 180000, 'progress: 25% at 60s elapsed = 180s left (pace math)');
+jp = JP(1000, 1000, 100000, 460000);
+ok(jp.percent === 100 && jp.etaMs === 0, 'progress: fully executed = 100%, nothing left');
+jp = JP(1500, 1000, 100000, 460000);
+ok(jp.executed === 1000 && jp.percent === 100, 'progress: an over-run pointer is clamped to the total');
+ok(idx23.indexOf('sblRefreshJobProgress();') >= 0 && idx23.indexOf('status.job = sblJobProgressCompute') >= 0, 'server: the update loop refreshes status.job from the executed pointer + queue total + job clock');
+ok(idx23.indexOf('displayUnits: "mm"') >= 0 && idx23.indexOf("socket.on('setDisplayUnits'") >= 0 && idx23.indexOf("units === 'in' || units === 'mm'") >= 0, 'server: displayUnits broadcast field + validated setDisplayUnits handler');
+ok(idx23.indexOf("jogWindow.on('minimize'") >= 0 && idx23.indexOf('showMiniDroWindow();') >= 0, 'server: minimizing the main window pops the Mini DRO up');
+const jog3 = fs.readFileSync(path.join(__dirname, 'src', 'jog-v3.js'), 'utf8');
+ok(jog3.indexOf("socket.emit('setDisplayUnits', unit)") >= 0, 'jog-v3: the frontend reports its units choice to the server');
+ok((jog3.match(/sblReportDisplayUnits\(\);/g) || []).length >= 3, 'jog-v3: mmMode + inMode + the connect re-sync all report the units');
+const minidro2 = fs.readFileSync(path.join(__dirname, 'src', 'minidro-v4.html'), 'utf8');
+ok(minidro2.indexOf('comms.displayUnits') >= 0 && minidro2.indexOf('data.machine.units') < 0, 'mini DRO v4: units come from comms.displayUnits -- the nonexistent machine.units read (the mm defect) is gone');
+ok(minidro2.indexOf('id="jobLine"') >= 0 && minidro2.indexOf('jobPct') >= 0 && minidro2.indexOf('jobEta') >= 0, 'mini DRO v4: the job progress line exists under the axes');
+ok(minidro2.indexOf("'--%'") >= 0 && minidro2.indexOf("'-- left'") >= 0, 'mini DRO v4: the idle state shows dashes, never stale numbers');
+ok(minidro2.indexOf('fmtEta') >= 0 && minidro2.indexOf("'~' + h") >= 0, 'mini DRO v4: time left renders as a "~" pace estimate');
+ok(minidro2.indexOf("emit('pause', true)") >= 0 && minidro2.indexOf("emit('resume', true)") >= 0 && minidro2.indexOf("emit('stop'") < 0, 'mini DRO v4: Pause + Resume present; still NO stop control');
+ok(html30.indexOf('Mini Digital<br>Readout') >= 0 && html30.indexOf('Mini<br>DRO') < 0, 'ribbon: the button reads "Mini Digital Readout" in full, no DRO abbreviation');
+
+
+// ---------------------------------------------------------------- AB
+section('AB. v3.1.1: mini DRO height fix (index-v29 / minidro-v4)');
+const BB = '// --- SBL Mini DRO Bounds (index-v28, v3.1.1, Dec 12 2026) BEGIN ---';
+const BE = '// --- SBL Mini DRO Bounds (index-v28, v3.1.1, Dec 12 2026) END -----';
+ok(idx23.indexOf(BB) >= 0 && idx23.indexOf(BE) > idx23.indexOf(BB), 'mini DRO bounds block markers present in index-v29');
+const mdBoundsBlock = idx23.substring(idx23.indexOf(BB), idx23.indexOf(BE) + BE.length);
+const mdBoundsFn = new Function(mdBoundsBlock + '\nreturn { migrate: sblMiniDroMigrateBounds, DEFH: SBL_MINIDRO_DEFAULT_HEIGHT, MINH: SBL_MINIDRO_MIN_HEIGHT };');
+const MBM = mdBoundsFn();
+ok(MBM.DEFH === 428, 'mini DRO: the default height is 428 (372 in the first v3.1.1 build; +56 for the Pause/Resume row)');
+ok(MBM.MINH === 400, 'mini DRO: the minimum height is 400 (344 in the first v3.1.1 build)');
+let mdb = MBM.migrate(null);
+ok(mdb.width === 288 && mdb.height === 428 && mdb.x === undefined && mdb.y === undefined, 'mini DRO: no saved bounds = the 288x428 default, no position');
+mdb = MBM.migrate({ width: 300, height: 288, x: 10, y: 20 });
+ok(mdb.height === 428 && mdb.width === 300 && mdb.x === 10 && mdb.y === 20, 'mini DRO: a saved v3.0-era height (288) is raised to 428 -- width/x/y preserved exactly');
+mdb = MBM.migrate({ width: 300, height: 399, x: 1, y: 2 });
+ok(mdb.height === 428 && mdb.width === 300 && mdb.x === 1 && mdb.y === 2, 'mini DRO: a saved height just under the minimum (399) is raised to 428');
+mdb = MBM.migrate({ width: 320, height: 400, x: 5, y: 6 });
+ok(mdb.height === 400 && mdb.width === 320 && mdb.x === 5 && mdb.y === 6, 'mini DRO: a saved height at the minimum (400) is left untouched');
+mdb = MBM.migrate({ width: 320, height: 500, x: 5, y: 6 });
+ok(mdb.height === 500 && mdb.width === 320, 'mini DRO: a taller saved height (500) is left untouched');
+ok(idx23.indexOf('minHeight: SBL_MINIDRO_MIN_HEIGHT') >= 0 && idx23.indexOf('sblMiniDroMigrateBounds(savedBounds)') >= 0, 'mini DRO: showMiniDroWindow wires the 400 floor + the bounds migration');
+const minidro3 = fs.readFileSync(path.join(__dirname, 'src', 'minidro-v4.html'), 'utf8');
+ok(minidro3.indexOf('overflow: hidden') >= 0, 'mini DRO v4: the page hides overflow -- no scroll bar can appear');
+
+
+// ---------------------------------------------------------------- AC
+section('AC. v3.1.1: mini DRO Pause + Resume + no menu bar (minidro-v4 / index-v29)');
+const minidro4 = fs.readFileSync(path.join(__dirname, 'src', 'minidro-v4.html'), 'utf8');
+ok(minidro4.indexOf('id="pauseBtn"') >= 0 && minidro4.indexOf('id="resumeBtn"') >= 0, 'mini DRO v4: Pause and Resume buttons exist');
+ok(minidro4.indexOf("socket.emit('pause', true)") >= 0, "mini DRO v4: Pause emits ('pause', true) -- the main window Pause Job button's exact emit");
+ok(minidro4.indexOf("socket.emit('resume', true)") >= 0, "mini DRO v4: Resume emits ('resume', true) -- the main window Resume Job button's exact emit");
+ok(html30.indexOf("socket.emit('pause', true)") >= 0 && html30.indexOf("socket.emit('resume', true)") >= 0, 'main window: app-index-v41 carries the same two emits -- one shared pause/resume path');
+ok(idx23.indexOf("socket.on('pause'") >= 0 && idx23.indexOf("socket.on('resume'") >= 0, "server: the 'pause' / 'resume' socket handlers both windows share exist in index-v29");
+ok(minidro4.indexOf("emit('stop'") < 0 && minidro4.indexOf("emit('resumeLastJob'") < 0 && minidro4.indexOf('resumeInterruptedJob') < 0, 'mini DRO v4: NO stop emit and NO stopped-job resume-engine hooks -- pause/resume of a running job only');
+const mdOptsAt = idx23.indexOf("title: 'SBL Mini DRO'");
+ok(mdOptsAt >= 0 && idx23.substring(mdOptsAt - 200, mdOptsAt).indexOf('autoHideMenuBar: true') >= 0, 'server: the mini DRO window options carry autoHideMenuBar');
+ok(idx23.indexOf('miniDroWindow.setMenu(null)') >= 0 && idx23.indexOf('miniDroWindow.setMenuBarVisibility(false)') >= 0, 'server: the mini DRO menu is removed outright (setMenu(null) + bar hidden) -- no File/Edit/View/Window/Help');
+ok((idx23.match(/autoHideMenuBar: true/g) || []).length === 3, 'server: autoHideMenuBar count is 3 -- the two pre-existing windows plus the mini DRO (main windows untouched)');
+// Button state rules, exercised against the real page script with a
+// stubbed DOM + socket.
+const mdBody = minidro4.split('<script>')[1].split('</script>')[0];
+function mkMdEl() {
+  return {
+    textContent: '', className: '', value: '100', disabled: false, _h: {},
+    addEventListener: function(ev, fn) { this._h[ev] = fn; }
+  };
+}
+const mdEls = {};
+const mdHandlers = {};
+const mdEmitted = [];
+const mdSocket = {
+  on: function(ev, fn) { mdHandlers[ev] = fn; },
+  emit: function(ev, arg) { mdEmitted.push([ev, arg]); }
+};
+const mdDocument = { getElementById: function(id) { if (!mdEls[id]) { mdEls[id] = mkMdEl(); } return mdEls[id]; } };
+const mdWindow = { addEventListener: function() {} };
+const mdLocalStorage = { getItem: function() { return 'mm'; } };
+new Function('document', 'window', 'io', 'localStorage', mdBody)(mdDocument, mdWindow, function() { return mdSocket; }, mdLocalStorage);
+function mdStatus(paused, connStatus, jobActive) {
+  mdHandlers['status']({
+    machine: { position: { work: { x: 1, y: 2, z: 3 } }, overrides: { feedOverride: 100 } },
+    comms: { displayUnits: 'mm', paused: paused, connectionStatus: connStatus },
+    job: jobActive ? { active: true, total: 100, percent: 10, etaMs: 60000 } : { active: false, total: 0, percent: 0, etaMs: null }
+  });
+}
+mdStatus(false, 3, true);
+ok(mdEls.pauseBtn.disabled === false && mdEls.pauseBtn.textContent === 'Pause' && mdEls.resumeBtn.disabled === true, 'mini DRO state: running + not paused = Pause live, Resume disabled');
+mdStatus(true, 4, true);
+ok(mdEls.pauseBtn.disabled === true && mdEls.pauseBtn.textContent === 'PAUSED' && mdEls.pauseBtn.className === 'paused' && mdEls.resumeBtn.disabled === false, 'mini DRO state: paused = Pause shows PAUSED (marked, disabled), Resume live');
+mdStatus(false, 2, false);
+ok(mdEls.pauseBtn.disabled === true && mdEls.resumeBtn.disabled === true, 'mini DRO state: no job running = neither button live');
+mdEls.pauseBtn._h.click();
+mdEls.resumeBtn._h.click();
+ok(mdEmitted.length === 2 && mdEmitted[0][0] === 'pause' && mdEmitted[0][1] === true && mdEmitted[1][0] === 'resume' && mdEmitted[1][1] === true, "mini DRO clicks: Pause emits ('pause', true), Resume emits ('resume', true) -- the main window's exact events");
+
+
+// ---------------------------------------------------------------- AD
+section('AD. v3.1.1: Buy Me a Coffee button (app-index-v38 / index-v29)');
+const bmcAt = html30.indexOf("socket.emit('buymeacoffee', true)");
+ok(bmcAt >= 0, 'coffee: a main-bar button emits buymeacoffee');
+const bmcBlock = bmcAt >= 0 ? html30.substring(html30.lastIndexOf('<button', bmcAt), html30.indexOf('</button>', bmcAt)) : '';
+ok(bmcBlock.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() === 'Buy Me a Coffee', 'coffee: the button label is exactly "Buy Me a Coffee"');
+ok(bmcBlock.indexOf('ribbon-button') >= 0, 'coffee: the button carries the ribbon-button style of its neighbours');
+ok(idx23.indexOf('socket.on("buymeacoffee"') >= 0, 'coffee: the server handler exists in index-v29');
+ok(idx23.indexOf("shell.openExternal('https://buymeacoffee.com/struckbylightningpa')") >= 0, 'coffee: the handler opens the exact Buy Me a Coffee URL via shell.openExternal');
+
+// ---------------------------------------------------------------- AE
+section('AE. v3.1.1: Feedback button (app-index-v38 / index-v29)');
+const fbAt = html30.indexOf("socket.emit('sblfeedback', true)");
+ok(fbAt >= 0, 'feedback: a main-bar button emits sblfeedback');
+const fbBlock = fbAt >= 0 ? html30.substring(html30.lastIndexOf('<button', fbAt), html30.indexOf('</button>', fbAt)) : '';
+ok(fbBlock.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() === 'Feedback', 'feedback: the button label is exactly "Feedback"');
+ok(fbAt > bmcAt && bmcAt >= 0, 'feedback: the button sits right after the Buy Me a Coffee button');
+ok(idx23.indexOf('socket.on("sblfeedback"') >= 0, 'feedback: the server handler exists in index-v29');
+ok(idx23.indexOf("shell.openExternal('https://github.com/struckbylightningpa-creator/OpenBuilds-CONTROL/issues/new')") >= 0, 'feedback: the handler opens the verified fork issues/new URL via shell.openExternal');
+
+// ---------------------------------------------------------------- AF
+section('AF. v3.1.1: SBL window + tray icons (index-v29)');
+ok(idx23.indexOf("const iconPath = path.join(__dirname, 'app/img/sbl-logo.jpg');") >= 0, 'icon: the base identity icon (tray / balloon / taskbar overlay) is the SBL logo asset');
+ok(idx23.indexOf("icon: path.join(__dirname, 'app/img/sbl-logo.jpg'),") >= 0, 'icon: the Mini DRO window carries the SBL logo icon');
+const jogSeg = idx23.substring(idx23.indexOf('function createJogWindow'), idx23.indexOf('function createJogWindow') + 1800);
+ok(jogSeg.indexOf('"/app/img/sbl-logo.jpg"') >= 0, 'icon: the main (jog) window icon is the SBL logo asset');
+ok(jogSeg.indexOf('"/app/favicon.png"') < 0, 'icon: the main window no longer loads the never-existent app/favicon.png');
+
+// ---------------------------------------------------------------- AG
+section('AG. v3.1.1: OpenBuilds auto-updater plumbing removed (index-v29 / app-index-v41)');
+ok(idx23.indexOf('electron-updater') < 0, 'updater: no electron-updater reference in the shipped server');
+ok(idx23.indexOf('autoUpdater') < 0, 'updater: no autoUpdater symbol in the shipped server');
+ok(idx23.indexOf('quitAndInstall') < 0 && idx23.indexOf('checkForUpdates') < 0, 'updater: no quitAndInstall / checkForUpdates calls remain');
+ok(idx23.indexOf('"applyUpdate"') < 0 && idx23.indexOf('"downloadUpdate"') < 0, 'updater: the update socket hooks are gone from the server');
+ok(idx23.indexOf('updateready') < 0 && idx23.indexOf('updateprogress') < 0 && idx23.indexOf('updateIsDownloading') < 0, 'updater: no update broadcast events or download state remain');
+ok(html30.indexOf('downloadUpdate') < 0 && html30.indexOf('applyUpdate') < 0, 'updater: the Update Ready dialog and its apply emit are gone from the main window');
+
+// ---------------------------------------------------------------- AH
+section('AH. v3.1.1: OpenBuilds outbound links removed (shipped set)');
+const obUrl = /(https?:)?\/\/[^\s"'<>]*(openbuilds\.com|openbuildspartstore\.com|getfabber\.com)/;
+ok(!obUrl.test(idx23), 'links: no OpenBuilds / partstore / fabber URL in the shipped server');
+ok(!obUrl.test(html30), 'links: no OpenBuilds / partstore / fabber URL in the main window');
+ok(!obUrl.test(main15), 'links: no OpenBuilds / partstore / fabber URL in main.js');
+ok(!obUrl.test(minidro4), 'links: no OpenBuilds / partstore / fabber URL in the Mini DRO page');
+const goneEvents = ['opencam', 'openbuilds', 'opendocs', 'openforum', 'lightburn', 'vectric', 'fabber', 'openbuildspartstore'];
+ok(goneEvents.every(function(ev) { return html30.indexOf("emit('" + ev + "'") < 0; }), 'links: no frontend entry point emits a removed link event');
+ok(goneEvents.every(function(ev) { return idx23.indexOf('socket.on("' + ev + '"') < 0; }), 'links: no server handler remains for a removed link event');
+ok(idx23.indexOf('socket.on("carveco"') >= 0, 'links: the carveco handler (not an OpenBuilds link) survives untouched');
+
+
+// ---------------------------------------------------------------- AI
+section('AI. v3.1.1: Visit SBL Designs button restored, repointed (app-index-v38 / index-v29)');
+const visitAt = html30.indexOf("socket.emit('visitsbldesigns', true)");
+ok(visitAt >= 0, 'visit: a main-bar button emits visitsbldesigns');
+const visitBlock = visitAt >= 0 ? html30.substring(html30.lastIndexOf('<button', visitAt), html30.indexOf('</button>', visitAt)) : '';
+ok(visitBlock.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() === 'SBL Designs', 'visit: the button label is exactly "SBL Designs"');
+ok(visitBlock.indexOf('ribbon-button') >= 0, 'visit: the button carries the ribbon-button style of its neighbours');
+ok(visitBlock.indexOf('img/sbl-logo.jpg') >= 0, 'visit: the button keeps its SBL logo face');
+ok(visitAt >= 0 && html30.substring(visitAt, visitAt + 700).indexOf('<span class="title">Visit</span>') >= 0, 'visit: the button sits in its original "Visit" ribbon group');
+ok(html30.indexOf("emit('openbuilds'") < 0, 'visit: the restored button does NOT emit the removed openbuilds event');
+ok(idx23.indexOf('socket.on("visitsbldesigns"') >= 0, 'visit: the server handler exists in index-v29');
+ok(idx23.indexOf("shell.openExternal('https://sbldesigns.art')") >= 0, 'visit: the handler opens exactly https://sbldesigns.art via shell.openExternal');
+
+
+// ---------------------------------------------------------------- AJ
+section('AJ. v3.1.2 + v3.1.6: thunder on the splash intro (main-v25 / index-v29 / sbl-thunder.wav)');
+const thunderPath = path.join(__dirname, 'src', 'sbl-thunder.wav');
+ok(fs.existsSync(thunderPath), 'thunder: the sbl-thunder.wav asset exists in src/');
+const thunderBuf = fs.existsSync(thunderPath) ? fs.readFileSync(thunderPath) : Buffer.alloc(0);
+ok(thunderBuf.length > 40000 && thunderBuf.length < 1000000, 'thunder: the asset is lean (' + thunderBuf.length + ' bytes, under 1 MB)');
+ok(thunderBuf.length >= 44 && thunderBuf.slice(0, 4).toString('latin1') === 'RIFF' && thunderBuf.slice(8, 12).toString('latin1') === 'WAVE', 'thunder: the asset is a genuine WAV (RIFF/WAVE header)');
+const thunderRate = thunderBuf.length >= 44 ? thunderBuf.readUInt32LE(24) : 0;
+const thunderByteRate = thunderBuf.length >= 44 ? thunderBuf.readUInt32LE(28) : 0;
+const thunderData = thunderBuf.length >= 44 ? thunderBuf.readUInt32LE(40) : 0;
+const thunderDur = thunderByteRate > 0 ? thunderData / thunderByteRate : 0;
+ok(thunderRate === 44100 && thunderDur >= 5.75 && thunderDur <= 6.25, 'thunder: 44.1 kHz, full crack-and-crackle duration (' + thunderDur.toFixed(2) + ' s)');
+let thunderPeak = 0;
+for (let ti = 44; ti + 1 < thunderBuf.length; ti += 2) { const tv = Math.abs(thunderBuf.readInt16LE(ti)); if (tv > thunderPeak) { thunderPeak = tv; } }
+ok(thunderPeak >= 20000 && thunderPeak <= 26000, 'thunder: mastered with HEADROOM (peak ' + thunderPeak + ' of 32767, about -3 dB -- punchy, no tearing)');
+ok(main15.indexOf("new Audio('/img/sbl-thunder.wav')") >= 0, 'thunder: main-v25 loads the asset for the splash');
+ok(main15.indexOf('playSplashThunder();') >= 0, 'thunder: playback fires in the splash intro path');
+ok(main15.indexOf('splashThunder.play()') >= 0, 'thunder: the play call exists');
+ok(main15.indexOf('splashThunderPlayed = true;') >= 0 && main15.indexOf('if (splashThunderPlayed || !splashThunder)') >= 0, 'thunder: a played-flag enforces ONE-SHOT playback (no replay on later windows)');
+ok(main15.indexOf('splashThunder.loop') < 0, 'thunder: no loop is set on the splash audio');
+ok(main15.indexOf('thunderPromise.catch(function() {});') >= 0, 'thunder: a rejected play() promise is swallowed (failure guard)');
+ok(main15.indexOf('splashThunder = null;') >= 0, 'thunder: a failed Audio construction degrades to null (failure guard)');
+ok(main15.indexOf('splashThunder.pause()') >= 0, 'thunder: dismissing the splash stops the thunder tail');
+ok(main15.indexOf('splashThunder.volume = 1.0;') >= 0, 'thunder: playback volume is full (hit it hard)');
+ok(idx23.indexOf("autoplayPolicy: 'no-user-gesture-required'") >= 0, 'thunder: the jog window autoplayPolicy unlocks the splash sound (index-v29)');
+
+
+// ---------------------------------------------------------------- AK
+section('AK. v3.1.3: Slab Flattening wizard (surfacing-v23)');
+const surf19 = fs.readFileSync(path.join(__dirname, 'src', 'surfacing-v23.js'), 'utf8');
+function countIn(text, needle) { return text.split(needle).length - 1; }
+ok(surf19.indexOf('value="slab"') >= 0, 'slab: the Slab Flattening profile option exists in the wizard');
+ok(surf19.indexOf('id="surfaceSlabSide"') >= 0 && surf19.indexOf('id="surfaceSlabFinish"') >= 0, 'slab: Side + Finish Height fields exist in the wizard form');
+ok(surf19.indexOf('// SBL-SLAB-PURE-BEGIN') >= 0 && surf19.indexOf('// SBL-SLAB-PURE-END') > surf19.indexOf('// SBL-SLAB-PURE-BEGIN'), 'slab: the pure pass-math block markers are present');
+ok(surf19.indexOf('function surfSlabLevels(') >= 0 && surf19.indexOf('function surfSlabHighLow(') >= 0 && surf19.indexOf('function surfSlabRegion(') >= 0, 'slab: the pass-math helpers exist (levels / high-low / region)');
+ok(surf19.indexOf('function surfSlabOpen()') >= 0 && surf19.indexOf('function surfSlabCapture()') >= 0, 'slab: the capture dialogue + capture function exist');
+ok(surf19.indexOf('surfSlabPoints.push({ x: w.x, y: w.y, z: w.z })') >= 0, 'slab: capture stores the live work X/Y/Z as one point');
+ok(surf19.indexOf('st.machine.position.work') >= 0, 'slab: capture reads the machine position from the live status (the DRO values)');
+ok(countIn(surf19, 'G10 P0 L20 Z0') >= 2, 'slab: zeroing off the wasteboard uses the program zero mechanism (Cup Setup + slab capture)');
+ok(surf19.indexOf('function surfSlabJogPad()') >= 0 && countIn(surf19, 'surfJogBtn("slab"') >= 6 && countIn(surf19, 'surfJogBtn("cup"') >= 6, 'slab: the wizard carries its OWN X/Y/Z jog pads (all six directions inside both dialogues, press-driven since v3.1.7)');
+ok(countIn(surf19, 'sendGcode("$J=G91 G21 " + axis') >= 2, 'slab: in-wizard jogging uses the same sendGcode $J machinery as the main window (Cup Setup pad + slab pad)');
+ok(surf19.indexOf('function surfJobRunning()') >= 0 && countIn(surf19, 'surfJobRunning()') >= 5, 'slab: the job-state lockout exists and guards jogging, zeroing and capturing');
+ok(surf19.indexOf('rs.indexOf("Run") == 0') >= 0 && surf19.indexOf('rs.indexOf("Hold") == 0') >= 0 && surf19.indexOf('rs.indexOf("Door") == 0') >= 0, 'slab: the lockout reads the broadcast run state (Run / Hold / Door)');
+ok(surf19.indexOf('data.surfaceCupMode == "slab"') >= 0 && surf19.indexOf('createSlabFlattenGcode(data)') >= 0, 'slab: job generation dispatches the slab profile to its own generator');
+ok(countIn(surf19, 'editor.session.setValue(gcode)') >= 2 && countIn(surf19, 'parseGcodeInWebWorker(gcode)') >= 2, 'slab: the generated flattening loads through the normal job pipeline (editor + worker), like every wizard job');
+ok(surf19.indexOf('function surfSlabSvgCup()') >= 0 && surf19.indexOf('function surfSlabSvgPoints()') >= 0 && surf19.indexOf('function surfSlabSvgFlip()') >= 0, 'slab: the un-cupping pictures exist (cup cross-section / six-point map / flip diagram)');
+ok(surf19.indexOf('Flatten one side first, then flip the slab') >= 0 && surf19.indexOf('Side 1, flip, Side 2') >= 0, 'slab: the two-sided workflow is stated in the wizard (flatten, flip, flatten against the true face)');
+ok(countIn(surf19, 'What is your finish height?') >= 2, 'slab: the flip step prompts for the finish height (plan preview + Side 2 screen)');
+ok(surf19.indexOf("is above the flipped slab's lowest point") >= 0, 'slab: a finish height above the flipped slab lowest point is refused');
+ok(surf19.indexOf('function surfSlabPlanHtml()') >= 0 && surf19.indexOf('every pass is trimmed to the wood') >= 0 && surf19.indexOf('id="surfaceSlabSummary"') >= 0, 'slab: the wizard shows the noted highest/lowest and the computed pass plan before running');
+ok(countIn(surf19, 'max-height:74vh; overflow-y:auto') >= 6, 'slab: every wizard dialogue body scrolls on overflow (form, Cup Setup, capture, flip prompts)');
+ok(surf19.indexOf('padding-right:6px;"><div id="surfSlabBody">') >= 0 && surf19.indexOf('padding-right:6px;"><div id="surfMeasureBody">') >= 0, 'slab: the capture + Cup Setup dialogue bodies sit inside the scroll wrappers');
+ok(surf19.indexOf('caption: "Cancel"') >= 0 && surf19.indexOf('caption: "Measure the slab"') >= 0 && surf19.indexOf('caption: "Proceed"') >= 0 && surf19.indexOf('caption: "Done"') >= 0, 'slab: the wizard action buttons are present (Cancel / Measure / Proceed / Done) and reachable above the scrolling content');
+ok(countIn(surf19, 'display:flex') >= 3 && surf19.indexOf("width: '92%'") >= 0, 'slab: the capture dialogue is wide (92%) and columnar (flex columns: picture/plan beside jog/controls), scroll as backstop');
+const slabPure = surf19.substring(surf19.indexOf('// SBL-SLAB-PURE-BEGIN'), surf19.indexOf('// SBL-SLAB-PURE-END'));
+const slabFns = new Function(slabPure + '\nreturn { levels: surfSlabLevels, highlow: surfSlabHighLow, region: surfSlabRegion, plan: surfSlabPlan };')();
+function levelsEq(got, want) { return JSON.stringify(got) === JSON.stringify(want); }
+ok(levelsEq(slabFns.levels(25, 21, 2), [23, 21]), 'slab math: highest 25, lowest 21, 2 per pass -> 2 passes [23, 21], final exactly on the lowest (Dennis formula: ceil(4/2))');
+ok(levelsEq(slabFns.levels(25, 20, 2), [23, 21, 20]), 'slab math: a partial final step lands exactly on the lowest point [23, 21, 20]');
+ok(levelsEq(slabFns.levels(22, 22, 2), []), 'slab math: level readings -> nothing to cut');
+ok(levelsEq(slabFns.levels(10, -3, 2), [8, 6, 4, 2, 0]), 'slab math: a lowest reading below zero clamps the floor at wasteboard zero - never below Z0');
+const s2 = slabFns.levels(30, 19.05, 2);
+ok(s2.length === 6 && Math.abs(s2[s2.length - 1] - 19.05) < 1e-9 && s2.every(function(z) { return z >= 19.05 - 1e-9 && z < 30; }), 'slab math (Side 2): passes run from the flipped slab heights down to the finish height, never below it');
+const sweepCases = [[26.4, 21.05, 1.5], [19.2, 18.9, 0.4], [50, 0.2, 3]];
+let sweepOk = true;
+for (const sc of sweepCases) {
+  const lv = slabFns.levels(sc[0], sc[1], sc[2]);
+  if (!lv.length) { sweepOk = false; break; }
+  for (let i = 0; i < lv.length; i++) {
+    const above = i === 0 ? sc[0] : lv[i - 1];
+    if (!(lv[i] < sc[0] && lv[i] >= Math.max(sc[1], 0) - 1e-9 && (above - lv[i]) <= sc[2] + 1e-9)) { sweepOk = false; }
+  }
+  if (Math.abs(lv[lv.length - 1] - Math.max(sc[1], 0)) > 1e-9) { sweepOk = false; }
+}
+ok(sweepOk, 'slab math: bounded sweep - no level above the highest, none below the floor, steps never exceed depth-per-pass, final exactly on the floor');
+const hlTest = slabFns.highlow([{ z: 3 }, { z: 9 }, { z: 5 }]);
+ok(hlTest && hlTest.high === 9 && hlTest.low === 3 && slabFns.highlow([]) === null, 'slab math: the wizard notes the highest and lowest of the captured heights');
+const rgTest = slabFns.region([{ x: 10, y: 10, z: 5 }, { x: 110, y: 10, z: 5 }, { x: 10, y: 60, z: 5 }, { x: 110, y: 60, z: 5 }, { x: 60, y: 10, z: 5 }, { x: 60, y: 60, z: 5 }], 20);
+ok(rgTest.x0 === 20 && rgTest.x1 === 100 && rgTest.y0 === 20 && rgTest.y1 === 50, 'slab math: the raster region spans the captured points, inset by the bit radius');
+const planTest = slabFns.plan([{ x: 0, y: 0, z: 25 }, { x: 10, y: 0, z: 21 }], 2, null);
+ok(planTest && planTest.floor === 21 && levelsEq(planTest.levels, [23, 21]), 'slab math: the plan preview uses the same bounded levels the generator runs');
+
+
+// ---------------------------------------------------------------- AL
+section('AL. v3.1.4: surface-aware slab passes - skip the air, cut only where wood is (surfacing-v23)');
+ok(surf19.indexOf('function surfSlabCorners(') >= 0 && surf19.indexOf('function surfSlabQuad(') >= 0 && surf19.indexOf('function surfSlabSurfaceModel(') >= 0 && surf19.indexOf('function surfSlabLineSegments(') >= 0, 'slab v3.1.4: the surface helpers exist (corner classification / corner quad / surface model / line trimming)');
+ok(surf19.indexOf('surfSlabQuad(pts, dia)') >= 0 && surf19.indexOf('surfSlabLineSegments(surfModel') >= 0 && surf19.indexOf('surfSlabClipSpan(quadInfo.verts') >= 0, 'slab v3.1.4: generation clips each line to the corner quad and trims it to the modelled surface');
+ok(surf19.indexOf('(SBL v3.1.4)') >= 0 && surf19.indexOf('surface-trimmed:') >= 0, 'slab v3.1.4: the job header + per-pass comments carry the v3.1.4 stamp and the trimming note');
+ok(surf19.indexOf('var fv = quadInfo.verts;') >= 0, 'slab v3.1.4: the framing pass traces the corner territory (the inset quad), not a rectangle');
+const slabPure20 = surf19.substring(surf19.indexOf('// SBL-SLAB-PURE-BEGIN'), surf19.indexOf('// SBL-SLAB-PURE-END'));
+const slabFns20 = new Function(slabPure20 + '\nreturn { corners: surfSlabCorners, quad: surfSlabQuad, model: surfSlabSurfaceModel, sz: surfSlabSurfaceZ, clip: surfSlabClipSpan, segs: surfSlabLineSegments, levels: surfSlabLevels };')();
+function approxEq(a, b, tol) { return Math.abs(a - b) <= tol; }
+// The cupped slab of Dennis's worked example - corners high (25),
+// end middles low (20) - in a scrambled capture order, to prove
+// the classification does not depend on capture order.
+const cupA = [{ x: 400, y: 300, z: 25 }, { x: 0, y: 150, z: 20 }, { x: 0, y: 0, z: 25 }, { x: 400, y: 0, z: 25 }, { x: 0, y: 300, z: 25 }, { x: 400, y: 150, z: 20 }];
+const clsA = slabFns20.corners(cupA);
+ok(!!clsA && clsA.corners.length === 4 && clsA.middles.length === 2 && clsA.middles.every(function(p) { return p.z === 20; }) && clsA.corners.every(function(p) { return p.z === 25; }), 'slab v3.1.4 math: the six captures classify into the four corners + the two end middles, in any capture order');
+const quadA = slabFns20.quad(cupA, 20);
+ok(quadA.fromCorners === true && quadA.verts.map(function(v) { return v.x + ',' + v.y; }).sort().join(' ') === '10,10 10,290 390,10 390,290', 'slab v3.1.4 math: the territory is the corner quad inset by the bit radius (10mm on a 20mm bit)');
+const modA = slabFns20.model(cupA);
+ok(!!modA && modA.low === 20 && modA.high === 25 && approxEq(slabFns20.sz(modA, 0, 0), 25, 1e-9) && approxEq(slabFns20.sz(modA, 0, 150), 20, 1e-9) && approxEq(slabFns20.sz(modA, 200, 150), 20, 1e-9) && approxEq(slabFns20.sz(modA, 200, 10), 24.6667, 0.01), 'slab v3.1.4 math: the modelled surface passes through the captures (corner 25, end middle 20, slab centre 20, near-corner 24.67)');
+ok(slabFns20.segs(modA, 23, 10, 390, 150, true, 20).length === 0, 'slab v3.1.4 math (cupped): a shallow pass over the hollow cuts NOTHING - no sweeping over the low middle');
+const segCornerRow = slabFns20.segs(modA, 23, 10, 390, 10, true, 20);
+ok(segCornerRow.length === 1 && segCornerRow[0][0] === 10 && segCornerRow[0][1] === 390, 'slab v3.1.4 math (cupped): the same shallow pass along the high corner row cuts its full stretch');
+ok(slabFns20.segs(modA, 23, 10, 390, 75, true, 20).length === 0 && slabFns20.segs(modA, 22, 10, 390, 75, true, 20).length === 1, 'slab v3.1.4 math (cupped): a mid-slope line joins in only when the pass drops to where its wood stands');
+const segFinal = slabFns20.segs(modA, 20, 10, 390, 150, true, 20);
+ok(segFinal.length === 1 && segFinal[0][0] === 10 && segFinal[0][1] === 390, 'slab v3.1.4 math (cupped): the final pass - exactly on the lowest point - covers the whole line, so the face comes out flat');
+// Asymmetric ends (one end's middle much lower): trimming must
+// also shorten a single line, not just skip whole lines.
+const cupB = [{ x: 0, y: 0, z: 26 }, { x: 0, y: 300, z: 26 }, { x: 400, y: 0, z: 26 }, { x: 400, y: 300, z: 26 }, { x: 0, y: 150, z: 19 }, { x: 400, y: 150, z: 24 }];
+const modB = slabFns20.model(cupB);
+const segB = slabFns20.segs(modB, 22, 10, 390, 150, true, 20);
+ok(segB.length === 1 && segB[0][0] >= 230 && segB[0][0] <= 245 && segB[0][1] === 390, 'slab v3.1.4 math (uneven cup): the centre line at a mid pass is trimmed to the deep end only - the bit starts where the wood is (crossing 240, padded to 235)');
+ok(slabFns20.segs(modB, 25.5, 10, 390, 150, true, 20).length === 0, 'slab v3.1.4 math (uneven cup): above both end middles, the centre line cuts nothing');
+// Tapered slab: 330 wide at one end, 381 at the other - the
+// region is the quadrilateral, so pass width follows the slab.
+const taperC = [{ x: 0, y: 0, z: 25 }, { x: 0, y: 330, z: 25 }, { x: 500, y: 0, z: 25 }, { x: 500, y: 381, z: 25 }, { x: 0, y: 165, z: 21 }, { x: 500, y: 190.5, z: 21 }];
+const quadC = slabFns20.quad(taperC, 20);
+ok(quadC.fromCorners === true, 'slab v3.1.4 math (taper): the territory comes from the four corners, not a bounding box');
+const spanC100 = slabFns20.clip(quadC.verts, 100, true);
+ok(!!spanC100 && approxEq(spanC100[0], 10, 1e-6) && approxEq(spanC100[1], 490, 1e-6), 'slab v3.1.4 math (taper): low on the slab, a pass runs the full inset width');
+const spanC340 = slabFns20.clip(quadC.verts, 340, true);
+ok(!!spanC340 && spanC340[0] > 150 && spanC340[0] < 250 && approxEq(spanC340[1], 490, 1e-6), 'slab v3.1.4 math (taper): at the narrow end height the pass starts deep inside (x~197) - a bounding box would cut air from x=10');
+ok(slabFns20.clip(quadC.verts, 375, true) === null, 'slab v3.1.4 math (taper): a line beyond the quad territory is skipped entirely');
+// Fallbacks: unclassifiable captures keep the v3.1.3 behaviour.
+const fiveD = [{ x: 10, y: 10, z: 5 }, { x: 110, y: 10, z: 5 }, { x: 10, y: 60, z: 5 }, { x: 110, y: 60, z: 5 }, { x: 60, y: 10, z: 5 }];
+const quadD = slabFns20.quad(fiveD, 20);
+ok(slabFns20.corners(fiveD) === null && slabFns20.model(fiveD) === null && quadD.fromCorners === false && quadD.minX === 20 && quadD.maxX === 100 && quadD.minY === 20 && quadD.maxY === 50, 'slab v3.1.4 math (fallback): unclassifiable captures fall back to the v3.1.3 bounding-box region and full-span lines');
+// A dead-level slab still behaves: nothing to cut, and any pass
+// at its own height covers fully.
+const levelE = [{ x: 0, y: 0, z: 22 }, { x: 0, y: 300, z: 22 }, { x: 400, y: 0, z: 22 }, { x: 400, y: 300, z: 22 }, { x: 0, y: 150, z: 22 }, { x: 400, y: 150, z: 22 }];
+const modE = slabFns20.model(levelE);
+const segE = slabFns20.segs(modE, 22, 10, 390, 150, true, 20);
+ok(segE.length === 1 && segE[0][0] === 10 && segE[0][1] === 390 && slabFns20.levels(22, 22, 2).length === 0, 'slab v3.1.4 math (level slab): no passes are calculated, and a pass at the slab height would cover fully');
+// Side 2: passes run to the finish height and land exactly.
+const side2F = [{ x: 0, y: 0, z: 30 }, { x: 0, y: 300, z: 30 }, { x: 400, y: 0, z: 30 }, { x: 400, y: 300, z: 30 }, { x: 0, y: 150, z: 24 }, { x: 400, y: 150, z: 24 }];
+const modF = slabFns20.model(side2F);
+const segFfinal = slabFns20.segs(modF, 19.05, 10, 390, 150, true, 20);
+ok(slabFns20.segs(modF, 28, 10, 390, 150, true, 20).length === 0 && segFfinal.length === 1 && segFfinal[0][0] === 10 && segFfinal[0][1] === 390, 'slab v3.1.4 math (Side 2): the first pass skips the hollow, the final pass at the finish height covers fully and lands exactly on it');
+
+
+// ---------------------------------------------------------------- AM
+section('AM. v3.1.6: Dennis\'s pick -- the classic tearing crackle -- and the splash lasts as long as the thunder (main-v25 / sbl-thunder.wav)');
+const crypto315 = require('crypto');
+const thunderSha315 = crypto315.createHash('sha256').update(thunderBuf).digest('hex');
+ok(thunderSha315 === '03ea5ea76a9dc09fe32f76a907536a03dc05802c1f0690b29b861318974ff19c' && thunderSha315 !== 'e8dbd75964854a80646b38d845ea460b825da70f7d1a55cdc1a19024a3b61fcf', 'thunder v3.1.6: the shipped WAV IS Dennis\'s pick -- the craigsmith classic clap (Freesound #486275, CC0) -- and NOT the v3.1.5 stephan recording he called lame');
+ok(main15.indexOf('SBL_THUNDER_INTRO_MS') >= 0 && main15.indexOf('splashThunder.duration') >= 0 && main15.indexOf('loadedmetadata') >= 0, 'splash v3.1.5: the intro length comes from the thunder itself (the Audio duration, read on loadedmetadata), not a fixed hold');
+ok(main15.indexOf('splashThunderTimer = setTimeout(dismissSplash, holdMs);') >= 0 && main15.indexOf('armThunderDismiss') >= 0, 'splash v3.1.5: a thunder timer drives the splash dismissal');
+const introMatch315 = main15.match(/var SBL_THUNDER_INTRO_MS = (\d+);/);
+ok(!!introMatch315 && Math.abs(parseInt(introMatch315[1], 10) - thunderDur * 1000) <= 250, 'splash v3.1.6 PAIRING: the intro constant (' + (introMatch315 ? introMatch315[1] : '?') + ' ms) equals the shipped thunder length (' + (thunderDur * 1000).toFixed(0) + ' ms) within 250 ms -- the intro lasts as long as the thunder');
+// The crackle body: Dennis's pick is a vintage clap -- an
+// abrupt crack at ~270 ms tearing into SECONDS of sustained
+// crackle. The failure of the 1-second snare-drum synth was a
+// sound that was over before it started; this file must still
+// be working at 4 s. Measured on the shipped samples.
+function rmsBetween316(fromSamp, toSamp) {
+  let sq = 0, n = 0;
+  for (let ti = 44 + fromSamp * 2; ti + 1 < thunderBuf.length && (ti - 44) / 2 < toSamp; ti += 2) { const tv = thunderBuf.readInt16LE(ti); sq += tv * tv; n++; }
+  return n ? Math.sqrt(sq / n) : 0;
+}
+const bodyRms316 = rmsBetween316(44100, 176400);
+ok(bodyRms316 >= 4000, 'thunder v3.1.6: the crackle body (1-4 s) is SUSTAINED (RMS ' + bodyRms316.toFixed(0) + ' of 32767 -- seconds of tearing crackle, not a 1 s snap)');
+const lateRms316 = rmsBetween316(176400, 238140);
+ok(lateRms316 >= 2500, 'thunder v3.1.6: still crackling past 4 s (RMS ' + lateRms316.toFixed(0) + ' in 4.0-5.4 s, before the tail fade)');
+let crackIdx316 = -1;
+for (let ti = 44; ti + 1 < thunderBuf.length; ti += 2) { if (Math.abs(thunderBuf.readInt16LE(ti)) >= 0.5 * thunderPeak) { crackIdx316 = (ti - 44) / 2; break; } }
+const crackMs316 = crackIdx316 >= 0 ? crackIdx316 / 44.1 : -1;
+ok(crackMs316 >= 150 && crackMs316 <= 400, 'thunder v3.1.6: the crack lands up front, after a breath of quiet (' + crackMs316.toFixed(0) + ' ms -- the vintage clap leading edge, exactly as Dennis auditioned it)');
+
+
+// ---------------------------------------------------------------- AN
+section('AN. v3.1.5 sync: the lightning is SEEN at the moment the thunder CRACKS (main-v25 / app-index-v41)');
+let crackIdx315 = -1;
+for (let ti = 44; ti + 1 < thunderBuf.length; ti += 2) { if (Math.abs(thunderBuf.readInt16LE(ti)) >= 0.5 * thunderPeak) { crackIdx315 = (ti - 44) / 2; break; } }
+const crackMs315 = crackIdx315 >= 0 ? crackIdx315 / 44.1 : -1;
+const crackMatch315 = main15.match(/var SBL_THUNDER_CRACK_MS = (\d+);/);
+ok(!!crackMatch315 && crackMs315 > 0 && Math.abs(parseInt(crackMatch315[1], 10) - crackMs315) <= 100, 'sync PAIRING: the flash offset in the code (' + (crackMatch315 ? crackMatch315[1] : '?') + ' ms) equals the measured crack onset in the shipped thunder (' + crackMs315.toFixed(0) + ' ms -- first sample at half the strike peak) within 100 ms');
+ok(main15.indexOf('setTimeout(fireBoltFlash, SBL_THUNDER_CRACK_MS)') >= 0 && main15.indexOf('function fireBoltFlash()') >= 0, 'sync: the flash is scheduled from the crack offset when the thunder starts');
+ok(html30.indexOf('id="sblboltflash"') >= 0, 'sync: the splash markup carries the lightning flash overlay');
+ok(main15.indexOf("document.getElementById('sblboltflash')") >= 0 && main15.indexOf('clearTimeout(splashBoltTimer)') >= 0, 'sync: the flash drives the overlay, and dismissing the splash cancels a pending flash');
+
+// ---------------------------------------------------------------- AO
+section('AO. v3.1.6 REGRESSION: the wizard reads the SAME connection state as the main window (surfacing-v23)');
+// The bug Dennis hit live (Dec 12 2026, 19:08 EST): connected on
+// COM3, main-window jogging fine, but every wizard jog said "not
+// connected" -- surfMeasureConnected demanded connectionStatus
+// == 3, which is PLAYING; a connected, idle machine reports 2.
+// These checks exercise the REAL gate functions extracted from
+// surfacing-v23.js against simulated broadcast states.
+ok(surf19.indexOf('st.comms.connectionStatus > 0') >= 0, 'wizard fix: the connection gate follows the main window rule (connected = connectionStatus > 0; ui.js setJogPanel disables jog only at 0)');
+ok(surf19.indexOf('connectionStatus == 3') < 0, 'wizard fix: the == 3 (PLAYING) demand is GONE from the wizard source');
+function surfFnSrc(name) {
+  const start = surf19.indexOf('function ' + name + '(');
+  if (start < 0) { return ''; }
+  let depth = 0, i = surf19.indexOf('{', start);
+  for (; i < surf19.length; i++) {
+    if (surf19[i] === '{') { depth++; }
+    else if (surf19[i] === '}') { depth--; if (depth === 0) { return surf19.substring(start, i + 1); } }
+  }
+  return '';
+}
+const aoNames = ['surfStatus', 'surfMeasureConnected', 'surfJobRunning', 'surfMeasureMsg', 'surfSlabMsg', 'surfFmt', 'surfJogStepVal', 'surfJog', 'surfMeasureSetZero', 'surfMeasureZeroDone', 'surfMeasureMove', 'surfSlabJogStepVal', 'surfSlabJog', 'surfSlabSetZero', 'surfSlabCapture', 'surfSlabHighLow', 'surfSlabUnitWord', 'surfSlabFmt', 'surfSlabSummaryUpdate', 'surfSlabSavePoints'];
+const aoSrc = aoNames.map(surfFnSrc).join('\n');
+ok(aoNames.every(function(n) { return aoSrc.indexOf('function ' + n + '(') >= 0; }), 'wizard regression: all gate functions extracted from the real wizard source');
+function mkSurfSim() {
+  const prelude = [
+    'var surfMeasurePoints = []; var surfMeasureStep = 0;',
+    'var surfSlabPoints = []; var surfSlabZeroed = false;',
+    'var surfCurrentUnits = "mm";',
+    'var surfJogStepIn = 0.01; var surfJogStepMm = 0.25;',
+    'var surfSlabJogStepIn = 0.1; var surfSlabJogStepMm = 5;',
+    'var jogRateX = 4000; var jogRateZ = 2000;',
+    'var __sent = [];',
+    'var sendGcode = function(g) { __sent.push(g); };',
+    'function surfSlabRender() {}',
+    'function surfMeasureRender() {}'
+  ].join('\n');
+  const extMsgs = {};
+  const docStub = { getElementById: function(id) { return (id === 'surfSlabMsg' || id === 'surfMeasureMsg') ? {} : null; } };
+  const jqStub = function(sel) { return { html: function(t) { if (typeof t !== "undefined") { extMsgs[sel] = t; } }, val: function() { return ""; } }; };
+  const factory = new Function('document', '$', '__msgsBox', prelude + '\n' + aoSrc + '\nreturn { connected: surfMeasureConnected, jobRunning: surfJobRunning, jog: surfJog, slabJog: surfSlabJog, measureZero: surfMeasureSetZero, measureMove: surfMeasureMove, slabZero: surfSlabSetZero, slabCapture: surfSlabCapture, sent: __sent, msgs: __msgsBox, slabPoints: function() { return surfSlabPoints; }, slabZeroed: function() { return surfSlabZeroed; }, setMeasurePoints: function(p) { surfMeasurePoints = p; surfMeasureStep = 0; } };');
+  return factory(docStub, jqStub, extMsgs);
+}
+function aoSetStatus(conn, run) {
+  global.laststatus = { comms: { connectionStatus: conn, runStatus: run }, machine: { position: { work: { x: 10, y: 20, z: 5 } } } };
+}
+// Scenario 1: connected and idle -- Dennis at the machine.
+aoSetStatus(2, 'Idle');
+let sim = mkSurfSim();
+sim.setMeasurePoints([{ field: '#x', label: 'P1', x: 10, y: 20 }]);
+ok(sim.connected() === true, 'wizard regression (connected, idle): the gate reads CONNECTED at connectionStatus 2 -- the state Dennis was in');
+sim.slabJog('X', 1);
+ok(sim.sent.length === 1 && sim.sent[0].indexOf('$J=G91 G21 X') === 0, 'wizard regression (connected, idle): the SLAB jog pad sends its $J jog -- the exact press that failed live');
+sim.jog('Y', -1);
+ok(sim.sent.length === 2 && sim.sent[1].indexOf('$J=G91 G21 Y') === 0, 'wizard regression (connected, idle): the Cup Setup jog pad sends too (same helper, same fix)');
+sim.slabZero();
+ok(sim.sent.some(function(g) { return g.indexOf('G10 P0 L20 Z0') >= 0; }) && sim.slabZeroed() === true, 'wizard regression (connected, idle): slab Set Z zero sends G10 P0 L20 Z0 off the wasteboard');
+const sentBeforeZero = sim.sent.length;
+sim.measureZero();
+ok(sim.sent.length > sentBeforeZero && sim.sent.some(function(g) { return g.indexOf('G10 P0 L20 Z0') >= 0; }), 'wizard regression (connected, idle): Cup Setup Set Zero sends G10 too');
+sim.slabCapture();
+ok(sim.slabPoints().length === 1 && sim.slabPoints()[0].z === 5, 'wizard regression (connected, idle): Capture reads the live position from the broadcast (z = 5)');
+const sentBeforeMove = sim.sent.length;
+sim.measureMove();
+ok(sim.sent.length > sentBeforeMove, 'wizard regression (connected, idle): Cup Setup Move sends its G0 move');
+// Scenario 2: genuinely disconnected -- the message, and only then.
+aoSetStatus(0, '');
+sim = mkSurfSim();
+ok(sim.connected() === false, 'wizard regression (disconnected): the gate reads NOT connected at connectionStatus 0');
+sim.slabJog('X', 1);
+ok(sim.sent.length === 0 && (sim.msgs['#surfSlabMsg'] || '').indexOf('Not connected') >= 0, 'wizard regression (disconnected): slab jog is blocked and says "Not connected" -- only in this state');
+sim.jog('X', 1);
+ok(sim.sent.length === 0 && (sim.msgs['#surfMeasureMsg'] || '').indexOf('Not connected') >= 0, 'wizard regression (disconnected): Cup Setup jog is blocked with the same message');
+sim.slabZero();
+sim.slabCapture();
+ok(sim.sent.length === 0 && sim.slabPoints().length === 0 && sim.slabZeroed() === false, 'wizard regression (disconnected): zero and capture are blocked too -- nothing is sent, nothing is recorded');
+// Scenario 3: connected but a job is PLAYING (connectionStatus 3) --
+// the lockout fires with its OWN message, never "not connected".
+aoSetStatus(3, 'Run');
+sim = mkSurfSim();
+ok(sim.connected() === true && sim.jobRunning() === true, 'wizard regression (job playing): connected AND job-running are both true -- separate questions, separate answers');
+sim.slabJog('X', 1);
+ok(sim.sent.length === 0 && (sim.msgs['#surfSlabMsg'] || '').indexOf('job is running') >= 0 && (sim.msgs['#surfSlabMsg'] || '').indexOf('Not connected') < 0, 'wizard regression (job playing): jog is locked out with the JOB message -- the "not connected" message does not fire');
+sim.slabCapture();
+ok(sim.slabPoints().length === 0 && (sim.msgs['#surfSlabMsg'] || '').indexOf('job is running') >= 0, 'wizard regression (job playing): capture is locked out with the job message too');
+// Scenario 4: connected, job on HOLD -- still the job message.
+aoSetStatus(2, 'Hold:0');
+sim = mkSurfSim();
+sim.slabJog('Z', -1);
+ok(sim.sent.length === 0 && (sim.msgs['#surfSlabMsg'] || '').indexOf('job is running') >= 0, 'wizard regression (job on hold): jog is locked out with the job message');
+delete global.laststatus;
+
+// ---------------------------------------------------------------- AP
+section('AP. v3.1.7: CONTINUOUS travel on the wizard jog pads -- the main window mechanism, mirrored (surfacing-v23)');
+// Dennis, live at the machine on v3.1.6 (Dec 12 2026, 19:28
+// EST): the wizard pad worked, but stepping 0.1 / 0.01 / 0.001
+// across a slab to the capture points is no way to travel --
+// "I need continuous feed on travel instead of .1 .01 .001."
+// v3.1.7 mirrors jog.js: the same allowContinuousJog mode,
+// the same $J 1000 mm start (soft-limit clamped), the same
+// cancelJog() stop. These checks exercise the REAL wizard
+// functions extracted from surfacing-v23.js.
+ok(surf19.indexOf('function surfJogTravelStart(') >= 0 && surf19.indexOf('function surfJogTravelStop(') >= 0 && surf19.indexOf('function surfJogPress(') >= 0 && surf19.indexOf('function surfJogRelease(') >= 0, 'continuous: the wizard has press-and-hold travel (press / start / stop / release)');
+ok(surf19.indexOf("localStorage.setItem('continuousJog'") >= 0 && surf19.indexOf("getElementById('jogTypeContinuous')") >= 0, 'continuous: the wizard toggle writes the main window OWN setting (the allowContinuousJog global, the localStorage continuousJog key, the #jogTypeContinuous checkbox) -- one mode for the whole program');
+ok(surf19.indexOf('onmousedown=') >= 0 && surf19.indexOf('onmouseleave=') >= 0 && surf19.indexOf('ontouchstart=') >= 0 && surf19.indexOf('ontouchend=') >= 0, 'continuous: pad buttons are press-driven (mousedown / touchstart to go, mouseup / mouseleave / touchend to stop)');
+ok(surf19.indexOf("onclick='surfJog(") < 0 && surf19.indexOf("onclick='surfSlabJog(") < 0, 'continuous: the old click-only direction wiring is gone from both pads');
+const apNames = ['surfJogFamilyMsg', 'surfJogFeedFor', 'surfJogContinuousOn', 'surfJogSetContinuous', 'surfJogTravelStart', 'surfJogTravelStop', 'surfJogPress', 'surfJogRelease', 'surfJogModeRow', 'surfJogBtn', 'surfJogPad', 'surfSlabJogPad'];
+const apSrc = apNames.map(surfFnSrc).join('\n');
+ok(apNames.every(function(n) { return apSrc.indexOf('function ' + n + '(') >= 0; }), 'continuous: all travel functions extracted from the real wizard source');
+function mkTravelSim() {
+  const prelude = [
+    'var surfMeasurePoints = []; var surfMeasureStep = 0;',
+    'var surfSlabPoints = []; var surfSlabZeroed = false;',
+    'var surfCurrentUnits = "mm";',
+    'var surfJogStepIn = 0.01; var surfJogStepMm = 0.25;',
+    'var surfSlabJogStepIn = 0.1; var surfSlabJogStepMm = 5;',
+    'var jogRateX = 4000; var jogRateY = 3000; var jogRateZ = 2000;',
+    'var allowContinuousJog = false;',
+    'var continuousJogRunning = false;',
+    'var waitingForStatus = false;',
+    'var grblParams = {};',
+    'var surfJogContRunning = false;',
+    'var surfJogHoldTimer = null;',
+    'var surfJogMaxHoldMs = 30000;',
+    'var surfJogContFam = "slab";',
+    'var __sent = [];',
+    'var sendGcode = function(g) { __sent.push(g); };',
+    'var __cancelCalls = 0;',
+    'var cancelJog = function() { __cancelCalls++; continuousJogRunning = false; };',
+    'function surfSlabRender() {}',
+    'function surfMeasureRender() {}'
+  ].join('\n');
+  const extMsgs = {};
+  const mainToggle = { checked: false };
+  const docStub = { getElementById: function(id) { if (id === 'jogTypeContinuous') { return mainToggle; } return (id === 'surfSlabMsg' || id === 'surfMeasureMsg') ? {} : null; }, activeElement: null };
+  const jqStub = function(sel) { return { html: function(t) { if (typeof t !== "undefined") { extMsgs[sel] = t; } }, val: function() { return ""; } }; };
+  const store = {};
+  const lsStub = { getItem: function(k) { return (k in store) ? store[k] : null; }, setItem: function(k, v) { store[k] = "" + v; } };
+  const factory = new Function('document', '$', '__msgsBox', 'localStorage', prelude + '\n' + aoSrc + '\n' + apSrc + '\nreturn { press: surfJogPress, release: surfJogRelease, setContinuous: surfJogSetContinuous, contOn: surfJogContinuousOn, sent: __sent, msgs: __msgsBox, cancels: function() { return __cancelCalls; }, contRunning: function() { return surfJogContRunning; }, sharedRunning: function() { return continuousJogRunning; }, mode: function() { return allowContinuousJog; }, mainToggleChecked: function() { return document.getElementById("jogTypeContinuous").checked; }, storedMode: function() { return localStorage.getItem("continuousJog"); }, setGrbl: function(p) { grblParams = p; }, slabPad: surfSlabJogPad, cupPad: surfJogPad };');
+  return factory(docStub, jqStub, extMsgs, lsStub);
+}
+function apSetStatus(conn, run, work, offset) {
+  global.laststatus = { comms: { connectionStatus: conn, runStatus: run }, machine: { position: { work: work || { x: 10, y: 20, z: 5 }, offset: offset || { x: 0, y: 0, z: 0 } } } };
+}
+// Step mode (continuous OFF): a press is the step jog it has
+// always been, and a release cancels nothing.
+apSetStatus(2, 'Idle');
+let tsim = mkTravelSim();
+ok(tsim.contOn() === false, 'continuous (default): the wizard opens in step mode, the main window default');
+ok(tsim.slabPad().indexOf('surfSlabJogSetStep') >= 0, 'step mode: the pad shows its step sizes');
+tsim.press('slab', 'X', 1, null);
+ok(tsim.sent.length === 1 && tsim.sent[0].indexOf('$J=G91 G21 X5.000') === 0, 'step mode: a press sends ONE step jog (the 5 mm slab step) -- a click still steps');
+tsim.release(null);
+ok(tsim.cancels() === 0 && tsim.contRunning() === false, 'step mode: release issues no jog cancel (nothing continuous to cancel)');
+// Flip the wizard toggle: the main window own setting moves.
+tsim.setContinuous('slab', true);
+ok(tsim.mode() === true && tsim.storedMode() === 'true' && tsim.mainToggleChecked() === true, 'continuous: the wizard toggle sets the SHARED mode (global + localStorage + the main window checkbox, in sync)');
+ok(tsim.slabPad().indexOf('surfSlabJogSetStep') < 0 && tsim.slabPad().indexOf('Continuous is ON') >= 0, 'continuous: with the mode on, the pad hides the step sizes -- exactly like the main window hides its distance buttons');
+// Press-and-hold: the main window continuous start.
+tsim.press('slab', 'X', 1, null);
+ok(tsim.sent.length === 2 && tsim.sent[1] === '$J=G91 G21 X1000 F4000\n', 'continuous: press-and-hold sends the main window continuous jog ($J, 1000 mm, jogRateX) -- the identical command');
+ok(tsim.contRunning() === true && tsim.sharedRunning() === true, 'continuous: the shared continuousJogRunning flag is set, so the main window document mouseup is a second cancel path');
+tsim.press('slab', 'X', 1, null);
+ok(tsim.sent.length === 2, 'continuous: a second press while travelling starts nothing (already running)');
+// Release: the main window own cancel.
+tsim.release(null);
+ok(tsim.cancels() === 1 && tsim.contRunning() === false && tsim.sharedRunning() === false, 'continuous: release fires cancelJog() -- the main window jog stop -- and clears the flags');
+tsim.release(null);
+ok(tsim.cancels() === 1, 'continuous: a stray second release (mouseleave after mouseup) does NOT cancel twice');
+// Per-axis feeds, and the Cup Setup pad family travels too.
+tsim.press('cup', 'Y', -1, null);
+ok(tsim.sent[tsim.sent.length - 1] === '$J=G91 G21 Y-1000 F3000\n', 'continuous: the Cup Setup pad travels too, at the axis own feed (jogRateY for Y)');
+tsim.release(null);
+tsim.press('slab', 'Z', -1, null);
+ok(tsim.sent[tsim.sent.length - 1] === '$J=G91 G21 Z-1000 F2000\n', 'continuous: Z travels at jogRateZ');
+tsim.release(null);
+// Soft limits: the main window clamp, formula for formula.
+tsim.setGrbl({ $20: 1, $130: 300, $131: 200, $132: 80 });
+apSetStatus(2, 'Idle', { x: -100, y: -50, z: -10 }, { x: 0, y: 0, z: 0 });
+let sentN = tsim.sent.length;
+tsim.press('slab', 'X', -1, null);
+ok(tsim.sent.length === sentN + 1 && tsim.sent[sentN] === '$J=G91 G21 X-199.000 F4000\n', 'continuous (soft limits): a negative travel is clamped to the remaining travel less 1 mm -- the main window formula (300 + -100 - 1 = 199)');
+tsim.release(null);
+tsim.press('slab', 'X', 1, null);
+ok(tsim.sent[tsim.sent.length - 1] === '$J=G91 G21 X99.000 F4000\n', 'continuous (soft limits): a positive travel is clamped the same way (0 - -100 - 1 = 99)');
+tsim.release(null);
+apSetStatus(2, 'Idle', { x: -299.5, y: -50, z: -10 }, { x: 0, y: 0, z: 0 });
+sentN = tsim.sent.length;
+tsim.press('slab', 'X', -1, null);
+ok(tsim.sent.length === sentN && (tsim.msgs['#surfSlabMsg'] || '').indexOf('soft limit') >= 0, 'continuous (soft limits): a travel that would hit the limit sends nothing and says so');
+tsim.setGrbl({});
+// The v3.1.6 gates still guard continuous travel, same words.
+apSetStatus(0, '');
+let tsim2 = mkTravelSim();
+tsim2.setContinuous('slab', true);
+tsim2.press('slab', 'X', 1, null);
+ok(tsim2.sent.length === 0 && (tsim2.msgs['#surfSlabMsg'] || '').indexOf('Not connected') >= 0, 'continuous (disconnected): travel is blocked with the Not connected message -- the v3.1.6 gate, unchanged');
+apSetStatus(3, 'Run');
+tsim2.press('cup', 'X', 1, null);
+ok(tsim2.sent.length === 0 && (tsim2.msgs['#surfMeasureMsg'] || '').indexOf('job is running') >= 0, 'continuous (job running): travel is locked out with the job message on the Cup pad too');
+tsim2.release(null);
+ok(tsim2.cancels() === 0, 'continuous (blocked press): a release after a blocked press cancels nothing');
+delete global.laststatus;
+
+// ---------------------------------------------------------------- AQ
+section('AQ. v3.1.8: measurements survive a mishap -- persist / resume / edit / type (surfacing-v23)');
+ok(surf19.indexOf('localStorage.setItem(SURF_SLAB_POINTS_KEY') >= 0, 'persistence: captured points are written to their own localStorage store');
+ok(surf19.indexOf('function surfSlabLoadPoints(') >= 0 && countIn(surf19, 'surfSlabLoadPoints()') >= 3, 'persistence: points load back -- in the wizard restore and when the capture dialogue opens');
+ok(countIn(surf19, 'surfSlabSavePoints();') >= 5, 'persistence: every mutation saves -- capture, undo, clear, edit and typed entry');
+ok(surf19.indexOf("id='surfSlabPt") >= 0 && surf19.indexOf("onchange='surfSlabEditPoint(") >= 0, 'editable: every captured point renders as X / Y / height input fields');
+ok(surf19.indexOf('function surfSlabAddTyped(') >= 0 && surf19.indexOf('Or type point ') >= 0 && surf19.indexOf('by hand</button>') >= 0, 'manual entry: the next point can be typed in whole -- no jogging, no capturing');
+ok(countIn(surf19, 'Clear all captured points') >= 3, 'reset: a deliberate, obviously labelled Clear-all sits on the zero, capture and review screens');
+ok(surf19.indexOf('function surfCupSaveHeights(') >= 0 && surf19.indexOf('surfCupSaveHeights(); // SBL v3.1.8') >= 0, 'cup setup: a recorded height persists into the wizard saved state at once');
+
+const aqNames = ['surfStatus', 'surfMeasureConnected', 'surfJobRunning', 'surfMeasureMsg', 'surfSlabMsg', 'surfFmt',
+  'surfSlabHighLow', 'surfSlabLevels', 'surfSlabPlan', 'surfSlabRegion', 'surfSlabCorners', 'surfSlabOrderQuad',
+  'surfSlabInsetQuad', 'surfSlabQuad', 'surfSlabProfileZ', 'surfSlabSurfaceModel', 'surfSlabSurfaceZ',
+  'surfSlabSavePoints', 'surfSlabLoadPoints', 'surfSlabToDisp', 'surfSlabToMm', 'surfSlabFieldNum',
+  'surfSlabEditPoint', 'surfSlabAddTyped', 'surfSlabManualBlock', 'surfSlabSavedBlock',
+  'surfSlabFmt', 'surfSlabUnitWord', 'surfSlabFormDepthMm', 'surfSlabFormFinishMm', 'surfSlabPlanHtml',
+  'surfSlabSummaryUpdate', 'surfSlabPlanUpdate', 'surfSlabRows', 'surfSlabSvgCup', 'surfSlabSvgPoints',
+  'surfSlabSvgFlip', 'surfSlabJogStepVal', 'surfJogContinuousOn', 'surfJogModeRow', 'surfJogBtn',
+  'surfSlabJogPad', 'surfSlabRender', 'surfSlabCapture', 'surfSlabUndo', 'surfSlabClear'];
+const aqSrc = aqNames.map(function(n) { return surfFnSrc(n); }).join('\n');
+function aqSetStatus(work) {
+  global.laststatus = { comms: { connectionStatus: 2, runStatus: 'Idle' }, machine: { position: { work: work, offset: { x: 0, y: 0, z: 0 } } }, overrides: {} };
+}
+function mkSlabSim(store) {
+  const inputs = {}; const htmlMap = {};
+  const fieldVals = { '#surfaceSlabSide': '1', '#surfaceDepth': '2', '#surfaceSlabFinish': '0', '#surfaceCupMode': 'slab' };
+  const docStub = { getElementById: function(id) {
+    if (Object.prototype.hasOwnProperty.call(inputs, id)) { return { value: inputs[id] }; }
+    if (id === 'surfSlabMsg' || id === 'surfMeasureMsg' || id === 'surfaceSlabSummary' || id === 'surfSlabPlan') { return {}; }
+    return null;
+  }, activeElement: null };
+  function jq(sel) {
+    return {
+      html: function(t) { if (typeof t !== 'undefined') { htmlMap[sel] = t; } return htmlMap[sel]; },
+      val: function(v) { if (typeof v !== 'undefined') { fieldVals[sel] = v; } return fieldVals[sel]; }
+    };
+  }
+  const lsStub = { getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; }, setItem: function(k, v) { store[k] = String(v); }, removeItem: function(k) { delete store[k]; } };
+  const prelude = [
+    'var surfSlabPoints = [];',
+    'var surfSlabZeroed = false;',
+    'var surfCurrentUnits = "mm";',
+    'var SURF_SLAB_POINTS_KEY = "surfSlabPoints";',
+    'var surfSlabJogStepIn = 0.1;',
+    'var surfSlabJogStepMm = 5;',
+    'var allowContinuousJog = false;',
+    'var jogRateX = 4000; var jogRateY = 3000; var jogRateZ = 2000;',
+    'var sendGcode = function(g) {};',
+    ''
+  ].join('\n');
+  const factory = new Function('document', '$', 'localStorage',
+    prelude + aqSrc +
+    '\nreturn { points: function() { return surfSlabPoints; },' +
+    ' load: surfSlabLoadPoints, capture: surfSlabCapture, undo: surfSlabUndo, clearPts: surfSlabClear,' +
+    ' edit: surfSlabEditPoint, addTyped: surfSlabAddTyped, render: surfSlabRender,' +
+    ' plan: surfSlabPlan, highlow: surfSlabHighLow, quad: surfSlabQuad,' +
+    ' setZeroed: function(v) { surfSlabZeroed = v; },' +
+    ' setUnits: function(u) { surfCurrentUnits = u; } };');
+  const api = factory(docStub, jq, lsStub);
+  return { api: api, inputs: inputs, htmlMap: htmlMap,
+    setField: function(id, v) { inputs[id] = v; },
+    body: function() { return htmlMap['#surfSlabBody'] || ''; },
+    msg: function() { return htmlMap['#surfSlabMsg'] || ''; } };
+}
+
+// Captures persist the moment they land.
+const aqStore = {};
+const aq1 = mkSlabSim(aqStore);
+aqSetStatus({ x: 10, y: 20, z: 25 }); aq1.api.capture();
+aqSetStatus({ x: 200, y: 20, z: 20 }); aq1.api.capture();
+aqSetStatus({ x: 400, y: 20, z: 25 }); aq1.api.capture();
+ok(aq1.api.points().length === 3, 'persist: three captures are in the point set');
+let aqSaved = JSON.parse(aqStore['surfSlabPoints'] || 'null');
+ok(!!aqSaved && aqSaved.length === 3 && aqSaved[1].z === 20 && aqSaved[0].x === 10, 'persist: the store holds all three points with their X/Y/Z the moment they are captured');
+aq1.api.undo();
+ok(JSON.parse(aqStore['surfSlabPoints']).length === 2, 'persist: undo rewrites the store at once');
+aqSetStatus({ x: 400, y: 20, z: 25 }); aq1.api.capture();
+ok(JSON.parse(aqStore['surfSlabPoints']).length === 3, 'persist: the re-capture is saved too');
+
+// A restart (fresh sim, same store) resumes at the first missing point.
+const aq2 = mkSlabSim(aqStore);
+ok(aq2.api.load() === true && aq2.api.points().length === 3, 'resume: after a restart the saved points load back');
+ok(aq2.api.points()[0].x === 10 && aq2.api.points()[0].z === 25 && aq2.api.points()[2].x === 400, 'resume: the loaded points carry their captured X/Y/Z');
+aq2.api.setZeroed(true); aq2.api.render();
+ok(aq2.body().indexOf('Point <b>4 of 6</b>') >= 0, 'resume: the flow lands on point 4 of 6 -- the first missing point, never a from-scratch re-measure');
+ok(aq2.body().indexOf("id='surfSlabPt0Z'") >= 0 && aq2.body().indexOf("id='surfSlabPt2X'") >= 0, 'resume: the saved points render as editable fields in the dialogue');
+ok(aq2.body().indexOf("id='surfSlabNewZ'") >= 0, 'resume: the manual-entry fields for the next point are right there');
+const aq2z = mkSlabSim(aqStore);
+aq2z.api.load(); aq2z.api.setZeroed(false); aq2z.api.render();
+ok(aq2z.body().indexOf('of 6 are already in') >= 0 && aq2z.body().indexOf('carry on at Point 4') >= 0, 'resume: even the zero screen shows the saved points and where the flow picks up');
+
+// Hand-editing a point drives the same state -- and the plan.
+aq2.setField('surfSlabPt1X', '200'); aq2.setField('surfSlabPt1Y', '20'); aq2.setField('surfSlabPt1Z', '30');
+aq2.api.edit(1);
+ok(aq2.api.points()[1].z === 30, 'edit: the typed height replaces the captured one');
+ok(JSON.parse(aqStore['surfSlabPoints'])[1].z === 30, 'edit: the edit is persisted at once');
+ok(aq2.api.highlow(aq2.api.points()).high === 30, 'edit: the plan high/low is reworked from the typed value');
+aq2.setField('surfSlabPt1Z', '');
+aq2.api.edit(1);
+ok(aq2.api.points()[1].z === 30 && aq2.msg().indexOf('NOT changed') >= 0, 'edit: a blank field changes nothing and says so');
+
+// A COMPLETE manual-entry run: all six points typed, no jogging, no capturing.
+const aqStore2 = {};
+const aq3 = mkSlabSim(aqStore2);
+const aqTyped = [[0, 0, 25], [200, 0, 20], [400, 0, 25], [0, 300, 25], [200, 300, 20], [400, 300, 25]];
+for (let ti = 0; ti < aqTyped.length; ti++) {
+  aq3.setField('surfSlabNewX', String(aqTyped[ti][0]));
+  aq3.setField('surfSlabNewY', String(aqTyped[ti][1]));
+  aq3.setField('surfSlabNewZ', String(aqTyped[ti][2]));
+  aq3.api.addTyped();
+}
+ok(aq3.api.points().length === 6, 'manual entry: six typed points fill the set with no capture at all');
+ok(JSON.parse(aqStore2['surfSlabPoints']).length === 6, 'manual entry: typed points persist like captured ones');
+const aqPlanTyped = aq3.api.plan(aq3.api.points(), 2, null);
+ok(!!aqPlanTyped && JSON.stringify(aqPlanTyped.levels) === '[23,21,20]' && aqPlanTyped.floor === 20, 'manual entry: the plan computes from the typed set -- levels [23, 21, 20], floor 20');
+ok(aq3.api.quad(aq3.api.points(), 20).fromCorners === true, 'manual entry: the typed corners classify as a real slab quad -- the surface model engages');
+aq3.setField('surfSlabNewX', '1'); aq3.setField('surfSlabNewY', '1'); aq3.setField('surfSlabNewZ', '1');
+aq3.api.addTyped();
+ok(aq3.api.points().length === 6, 'manual entry: a seventh point is refused -- the set is six');
+
+// The same six points CAPTURED produce the identical plan -- typed and
+// captured are indistinguishable to the math.
+const aqStore3 = {};
+const aq4 = mkSlabSim(aqStore3);
+for (let ci = 0; ci < aqTyped.length; ci++) {
+  aqSetStatus({ x: aqTyped[ci][0], y: aqTyped[ci][1], z: aqTyped[ci][2] });
+  aq4.api.capture();
+}
+const aqPlanCaptured = aq4.api.plan(aq4.api.points(), 2, null);
+ok(JSON.stringify(aqPlanCaptured) === JSON.stringify(aqPlanTyped), 'identity: a captured set and the same set typed by hand compute the IDENTICAL plan');
+ok(JSON.stringify(aq4.api.quad(aq4.api.points(), 20).verts) === JSON.stringify(aq3.api.quad(aq3.api.points(), 20).verts), 'identity: the surface quad is identical too');
+
+// Inches: typed values convert to canonical mm (Dennis's own left-end
+// height from the Dec 12 session: 2.197 in).
+const aqStore4 = {};
+const aq5 = mkSlabSim(aqStore4);
+aq5.api.setUnits('in');
+aq5.setField('surfSlabNewX', '10'); aq5.setField('surfSlabNewY', '5'); aq5.setField('surfSlabNewZ', '2.197');
+aq5.api.addTyped();
+ok(Math.abs(aq5.api.points()[0].z - 55.8038) < 0.001 && Math.abs(aq5.api.points()[0].x - 254) < 0.001, 'manual entry (inches): 2.197 in lands as 55.8038 mm -- the wizard unit conversion applies to typing exactly as to capturing');
+
+// Reset clears -- and the clear itself persists.
+aq3.api.clearPts();
+ok(aq3.api.points().length === 0 && aqStore2['surfSlabPoints'] === '[]', 'reset: Clear all empties the set AND the store');
+const aq6 = mkSlabSim(aqStore2);
+ok(aq6.api.load() === false && aq6.api.points().length === 0, 'reset: a reopen after clearing starts genuinely empty');
+delete global.laststatus;
+
+// ---------------------------------------------------------------- AR
+section('AR. v3.1.8: RUNAWAY protection on the wizard jog pads (surfacing-v23)');
+ok(surf19.indexOf('STOP - stop the carriage now') >= 0, 'runaway: both pads carry a prominent STOP button (it rides the shared mode row)');
+ok(surf19.indexOf('var surfJogMaxHoldMs = 30000;') >= 0, 'runaway: the continuous-hold cap is 30 seconds');
+ok(surf19.indexOf('function surfJogStopNow(') >= 0, 'runaway: the STOP handler exists');
+ok(surf19.indexOf('window.addEventListener("blur"') >= 0, 'runaway: a window blur cancels a running travel');
+ok(countIn(surf19, 'onclick: function() { surfJogTravelStop(); }') === 2, 'runaway: closing either measure dialogue (Done) cancels a running travel');
+ok(countIn(surf19, "onmouseleave='surfJogRelease()'") >= 3, 'runaway: the pointer leaving the pad cancels, on top of leaving the button');
+
+const arNames = ['surfJogFamilyMsg', 'surfJogFeedFor', 'surfJogContinuousOn', 'surfJogSetContinuous',
+  'surfJogTravelStart', 'surfJogTravelStop', 'surfJogPress', 'surfJogRelease', 'surfJogStopNow',
+  'surfJogSafetyInit', 'surfJogModeRow', 'surfJogBtn', 'surfJogPad', 'surfSlabJogPad',
+  'surfJog', 'surfSlabJog', 'surfJogStepVal', 'surfSlabJogStepVal'];
+const arSrc = arNames.map(function(n) { return surfFnSrc(n); }).join('\n');
+function mkRunSim() {
+  const msgs = {};
+  const winStub = { handlers: {}, addEventListener: function(ev, fn) { this.handlers[ev] = fn; } };
+  const docStub = { getElementById: function(id) { return (id === 'surfSlabMsg' || id === 'surfMeasureMsg') ? {} : null; }, activeElement: null };
+  function jq(sel) {
+    return {
+      html: function(t) { if (typeof t !== 'undefined') { msgs[sel] = t; } return msgs[sel]; },
+      prop: function() {}, val: function() { return undefined; }
+    };
+  }
+  const lsStub = { store: {}, getItem: function(k) { return k in this.store ? this.store[k] : null; }, setItem: function(k, v) { this.store[k] = String(v); }, removeItem: function(k) { delete this.store[k]; } };
+  const prelude = [
+    'var surfMeasurePoints = [];',
+    'var surfMeasureStep = 0;',
+    'var surfCurrentUnits = "mm";',
+    'var surfJogStepIn = 0.01;',
+    'var surfJogStepMm = 0.25;',
+    'var surfSlabJogStepIn = 0.1;',
+    'var surfSlabJogStepMm = 5;',
+    'var surfJogContRunning = false;',
+    'var surfJogHoldTimer = null;',
+    'var surfJogMaxHoldMs = 30000;',
+    'var surfJogContFam = "slab";',
+    'var allowContinuousJog = false;',
+    'var jogRateX = 4000; var jogRateY = 3000; var jogRateZ = 2000;',
+    'var surfSlabRender = function() {};',
+    'var surfMeasureRender = function() {};',
+    'var __sent = [];',
+    'var sendGcode = function(g) { __sent.push(g); };',
+    'var __cancelCalls = 0;',
+    'var cancelJog = function() { __cancelCalls++; };',
+    ''
+  ].join('\n');
+  const factory = new Function('document', '$', '__msgsBox', 'localStorage', 'window',
+    prelude + aoSrc + '\n' + arSrc +
+    '\nsurfJogSafetyInit();' +
+    '\nreturn { press: surfJogPress, release: surfJogRelease, stopNow: surfJogStopNow,' +
+    ' setContinuous: surfJogSetContinuous,' +
+    ' running: function() { return surfJogContRunning; },' +
+    ' cancels: function() { return __cancelCalls; },' +
+    ' sent: __sent, msgs: __msgsBox, win: window };');
+  return factory(docStub, jq, msgs, lsStub, winStub);
+}
+
+// Deterministic timers: the sim captures the cap callback instead of waiting.
+const realSetTimeout = global.setTimeout; const realClearTimeout = global.clearTimeout;
+const fakeTimers = [];
+global.setTimeout = function(cb, ms) { const t = { cb: cb, ms: ms, cleared: false }; fakeTimers.push(t); return t; };
+global.clearTimeout = function(t) { if (t) { t.cleared = true; } };
+apSetStatus(2, 'Idle', { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
+const rsim = mkRunSim();
+rsim.setContinuous('slab', true);
+rsim.press('slab', 'Y', 1, null);
+ok(rsim.sent.length === 1 && rsim.sent[0] === '$J=G91 G21 Y1000 F3000\n' && rsim.running(), 'runaway: a held direction starts the usual continuous travel');
+ok(fakeTimers.length === 1 && fakeTimers[0].ms === 30000, 'runaway: starting a travel arms the 30 s hold cap');
+fakeTimers[0].cb();
+ok(rsim.cancels() === 1 && !rsim.running(), 'runaway (timeout): past the cap the jog-cancel fires on its own');
+ok((rsim.msgs['#surfSlabMsg'] || '').indexOf('runaway limit') >= 0, 'runaway (timeout): the pad says why it stopped');
+rsim.press('slab', 'Y', 1, null);
+rsim.release(null);
+ok(rsim.cancels() === 2 && fakeTimers[1].cleared, 'runaway: a normal release still cancels exactly once -- and disarms the cap');
+rsim.press('slab', 'Y', 1, null);
+rsim.stopNow(null);
+ok(rsim.cancels() === 3 && !rsim.running() && fakeTimers[2].cleared, 'runaway (STOP): the STOP button fires the jog-cancel immediately and disarms the cap');
+rsim.stopNow(null);
+ok(rsim.cancels() === 4, 'runaway (STOP): STOP fires even with nothing running -- unconditional');
+rsim.press('slab', 'Y', 1, null);
+ok(typeof rsim.win.handlers.blur === 'function', 'runaway: the blur guard is registered');
+rsim.win.handlers.blur();
+ok(rsim.cancels() === 5 && !rsim.running(), 'runaway (blur): the window losing focus cancels the travel');
+rsim.release(null);
+ok(rsim.cancels() === 5, 'runaway: a stray release after the blur cancel does not cancel twice');
+global.setTimeout = realSetTimeout; global.clearTimeout = realClearTimeout;
+delete global.laststatus;
+
+setTimeout(function() {
+  ok(fs.readFileSync(stateFile, 'utf8') === payload(9), 'pending state was flushed to disk after the reset');
+  ok(R.getWriteInFlight() === false, 'writer latch is clear after the flush');
+  R.setStuckWriter(Date.now());
+  ok(R.resumeWriterWatchdog(Date.now()) === false, 'fresh in-flight write is NOT flagged as stalled');
+  R.clearWriter();
+  runEngineTests().then(function() {
+    console.log('\n' + pass + ' passed, ' + fail + ' failed');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    process.exit(fail === 0 ? 0 : 1);
+  }, function(engineErr) {
+    ok(false, 'projects engine tests crashed: ' + (engineErr && engineErr.message));
+    console.log('\n' + pass + ' passed, ' + fail + ' failed');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    process.exit(1);
+  });
+}, 250);

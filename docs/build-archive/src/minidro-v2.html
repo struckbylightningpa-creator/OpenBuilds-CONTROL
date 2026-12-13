@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>SBL Mini DRO</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #1a1a1a;
+    color: #f0f0f0;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  body { padding: 8px; }
+  #head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+  }
+  #title { font-size: 13px; letter-spacing: 1px; color: #aaa; }
+  #dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #c0392b;
+    flex: none;
+  }
+  #dot.on { background: #2ecc71; }
+  .row {
+    display: flex;
+    align-items: baseline;
+    border-bottom: 1px solid #333;
+    padding: 2px 0 4px 0;
+  }
+  .axis {
+    font-size: 26px;
+    font-weight: bold;
+    width: 34px;
+    flex: none;
+    color: #9fd8ff;
+  }
+  .val {
+    flex: 1;
+    text-align: right;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 46px;
+    font-weight: bold;
+    line-height: 1.05;
+  }
+  .unit {
+    font-size: 14px;
+    color: #aaa;
+    width: 30px;
+    flex: none;
+    text-align: right;
+  }
+  #jobLine {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding-top: 7px;
+    font-size: 18px;
+  }
+  #jobPct { font-weight: bold; font-size: 22px; }
+  #jobEta { color: #aaa; }
+  #feedBox { padding-top: 8px; }
+  #feedLabel {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    color: #aaa;
+    margin-bottom: 2px;
+  }
+  #feedVal { color: #f0f0f0; font-weight: bold; font-size: 15px; }
+  #feed {
+    width: 100%;
+    height: 32px;
+    margin: 0;
+  }
+</style>
+</head>
+<body>
+  <div id="head">
+    <div id="title">SBL MINI DRO &middot; WORK POSITION</div>
+    <div id="dot" title="connection"></div>
+  </div>
+
+  <div class="row"><div class="axis">X</div><div class="val" id="droX">--.--</div><div class="unit" id="unitX">mm</div></div>
+  <div class="row"><div class="axis">Y</div><div class="val" id="droY">--.--</div><div class="unit" id="unitY">mm</div></div>
+  <div class="row"><div class="axis">Z</div><div class="val" id="droZ">--.--</div><div class="unit" id="unitZ">mm</div></div>
+
+  <div id="jobLine"><span id="jobPct">--%</span><span id="jobEta">-- left</span></div>
+
+  <div id="feedBox">
+    <div id="feedLabel"><span>FEED OVERRIDE</span><span id="feedVal">100%</span></div>
+    <input type="range" id="feed" min="10" max="200" step="5" value="100"/>
+  </div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  var socket = io();
+
+  var dot = document.getElementById('dot');
+  var elX = document.getElementById('droX');
+  var elY = document.getElementById('droY');
+  var elZ = document.getElementById('droZ');
+  var unitEls = [
+    document.getElementById('unitX'),
+    document.getElementById('unitY'),
+    document.getElementById('unitZ')
+  ];
+  var jobPct = document.getElementById('jobPct');
+  var jobEta = document.getElementById('jobEta');
+  var feed = document.getElementById('feed');
+  var feedVal = document.getElementById('feedVal');
+  var feedDragging = false;
+
+  socket.on('connect', function() {
+    dot.className = 'on';
+  });
+  socket.on('disconnect', function() {
+    dot.className = '';
+  });
+
+  function fmtVal(v, units) {
+    if (v === null || v === undefined || isNaN(v)) {
+      return '--.--';
+    }
+    if (units === 'in') {
+      return (v / 25.4).toFixed(3);
+    }
+    return Number(v).toFixed(2);
+  }
+
+  function fmtEta(ms) {
+    if (ms === null || ms === undefined || isNaN(ms)) {
+      return '-- left';
+    }
+    var totalSec = Math.round(ms / 1000);
+    var h = Math.floor(totalSec / 3600);
+    var m = Math.floor((totalSec % 3600) / 60);
+    if (h > 0) {
+      return '~' + h + 'h ' + ('0' + m).slice(-2) + 'm left';
+    }
+    if (m > 0) {
+      return '~' + m + 'm left';
+    }
+    return '~<1m left';
+  }
+
+  socket.on('status', function(data) {
+    if (!data || !data.machine) {
+      return;
+    }
+    // v3.1 (Dec 12 2026): units mirror the MAIN window's choice. The
+    // server broadcasts it as comms.displayUnits (reported by the
+    // main frontend on load and on every mm/inch toggle); positions
+    // on the status stream are always mm, so inch mode converts
+    // here. (v1 read a machine.units field that does not exist -- it
+    // always fell back to mm. That was the Dec 12 defect.)
+    var units = (data.comms && data.comms.displayUnits) ? data.comms.displayUnits : null;
+    if (units !== 'in' && units !== 'mm') {
+      try { units = localStorage.getItem('unitsMode'); } catch (unitsErr) { units = null; }
+    }
+    var isInch = (units === 'in');
+    var unitLabel = isInch ? 'in' : 'mm';
+    var work = (data.machine.position && data.machine.position.work) ? data.machine.position.work : null;
+    if (work) {
+      elX.textContent = fmtVal(work.x, unitLabel);
+      elY.textContent = fmtVal(work.y, unitLabel);
+      elZ.textContent = fmtVal(work.z, unitLabel);
+      for (var i = 0; i < unitEls.length; i++) {
+        unitEls[i].textContent = unitLabel;
+      }
+    }
+    // Job progress line (v3.1): percent is exact (executed vs
+    // total lines, computed by the server); time left is the pace
+    // estimate with a "~". No job running: dashes, never stale
+    // numbers.
+    var job = data.job ? data.job : null;
+    if (job && job.active && job.total > 0) {
+      jobPct.textContent = Math.round(job.percent) + '%';
+      jobEta.textContent = fmtEta(job.etaMs);
+    } else {
+      jobPct.textContent = '--%';
+      jobEta.textContent = '-- left';
+    }
+    // Reflect the machine's feed override unless the user is dragging.
+    if (!feedDragging && data.machine.overrides && data.machine.overrides.feedOverride !== undefined && data.machine.overrides.feedOverride !== null) {
+      var fro = parseInt(data.machine.overrides.feedOverride, 10);
+      if (!isNaN(fro)) {
+        feed.value = fro;
+        feedVal.textContent = fro + '%';
+      }
+    }
+  });
+
+  feed.addEventListener('pointerdown', function() { feedDragging = true; });
+  feed.addEventListener('touchstart', function() { feedDragging = true; });
+  feed.addEventListener('mousedown', function() { feedDragging = true; });
+  window.addEventListener('pointerup', function() { feedDragging = false; });
+  window.addEventListener('touchend', function() { feedDragging = false; });
+  window.addEventListener('mouseup', function() { feedDragging = false; });
+  feed.addEventListener('change', function() { feedDragging = false; });
+
+  feed.addEventListener('input', function() {
+    feedDragging = true;
+    var v = parseInt(feed.value, 10);
+    if (isNaN(v)) {
+      return;
+    }
+    feedVal.textContent = v + '%';
+    socket.emit('feedOverride', v);
+  });
+</script>
+</body>
+</html>

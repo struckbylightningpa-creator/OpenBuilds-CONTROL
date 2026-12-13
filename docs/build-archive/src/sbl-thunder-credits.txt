@@ -1,0 +1,42 @@
+SBL CONTROL splash thunder -- source and license
+================================================
+
+Asset: app/img/sbl-thunder.wav (44.1 kHz mono 16-bit WAV, 6.00 s)
+Shipped in: SBL CONTROL v3.1.6 (Dec 12, 2026)
+
+Recording: "R30-30-Classic Thunder Clap" by craigsmith
+  - Freesound sound no. 486275:
+    https://freesound.org/people/craigsmith/sounds/486275/
+  - A vintage Hollywood optical/mag sound-effects-library
+    thunderclap (1930s-60s), transferred to tape by USC Cinema
+    and digitized by Craig Smith ("Vintage Nature - Rain
+    (Red Lib)"). Dennis auditioned three candidate strikes on
+    Dec 12 2026 and picked this one -- the classic tearing
+    crackle: an abrupt crack 270 ms in that tears into ~4 s of
+    sustained crackle and roll with trailing cracks behind it.
+
+License: CC0 1.0 (verified on the Freesound sound page).
+No attribution is required; this note is kept as good practice.
+
+What was taken: the strike at 0.55-6.55 s of the recording --
+the same 6.00 s window as the audition file Dennis picked
+(located exactly by cross-correlation). Prepared by
+prep-thunder-v316.py: 2 ms anti-click fade-in, 0.6 s
+raised-cosine fade-out, peak mastered to -3.00 dBFS
+(headroom, no tearing).
+
+Fidelity note: the full-quality original WAV on Freesound is
+behind a login (the download URL redirects to the login page
+for an unauthenticated fetch; verified Dec 12 2026), so this
+file was prepared from Freesound's own HQ preview stream of
+the same recording (cdn.freesound.org/previews/486/
+486275_2524442-hq.mp3, 48 kHz mono, decoded to 44.1 kHz) --
+the same source the audition was cut from, so what ships is
+what Dennis heard and picked.
+
+Supersedes: the v3.1.5 recording (a close strike cut from a
+public-domain thunderstorm by stephan via PDSounds /
+Wikimedia Commons), which Dennis called "kinda lame" -- too
+much rain wash, not hard enough. The v3.1.2 synthesized strike
+(gen-thunder.py, retired) was rejected before it as "a snare
+drum for 1 second".

@@ -1,0 +1,47 @@
+/* SBL splash-v4 (Dec 8, 2026): FULL-SCREEN splash, per Dennis.
+   v3 made the overlay cover the ENTIRE viewport edge-to-edge with a
+   full-bleed black backdrop and the logo centered in it. v4 extends
+   the same treatment to the ANIMATED splash (app-index-v21 +
+   main-v7): a <video> (img/sbl-splash.mp4, poster = the wide static
+   img/sbl-splash.jpg) is centered with the same max-width/max-height
+   constraints and object-fit: contain, so the whole 960x520 frame
+   shows - no crop, no stretch, no frame or padding around it. The
+   static <img> shares these rules and is the fallback if the video
+   cannot play. */
+#splash {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2000;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#openbuildslogosplash {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  line-height: 0;
+}
+
+#openbuildslogosplash img,
+#openbuildslogosplash video {
+  display: block;
+  /* v5 (Dec 8, 2026): scale the media UP to the full viewport;
+     object-fit: contain letterboxes on the black backdrop, so the
+     whole frame shows at maximum size - still no crop, no stretch.
+     (v4 left the 960x520 video at intrinsic size, small and centered.) */
+  width: 100vw;
+  height: 100vh;
+  object-fit: contain;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #000;
+}

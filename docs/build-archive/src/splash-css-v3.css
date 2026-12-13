@@ -1,0 +1,42 @@
+/* SBL splash-v3 (Dec 8, 2026): FULL-SCREEN splash, per Dennis.
+   v2 sized #splash itself to a centered square (min(100vw, 100vh),
+   centered with transform), which is what Dennis saw as a floating
+   square box. v3: the overlay covers the ENTIRE viewport edge-to-edge
+   with a full-bleed black backdrop, and the square logo image
+   (img/sbl-splash.jpg, 764x764) sits centered in it, as large as the
+   screen height allows, whole and unstretched (max-width/max-height
+   constraints only - the image keeps its own 1:1 aspect), with no
+   frame, border, or padding drawn around the image itself. */
+#splash {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2000;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#openbuildslogosplash {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  line-height: 0;
+}
+
+#openbuildslogosplash img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100vw;
+  max-height: 100vh;
+  object-fit: contain;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
