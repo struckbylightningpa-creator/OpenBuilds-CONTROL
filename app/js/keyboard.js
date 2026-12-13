@@ -1,5 +1,167 @@
 var keyboardShortcuts = false;
 
+// SBL (keyboard-v3, v3.5.2, Dec 13 2026): HOTKEYS,
+// BROUGHT TO DENNIS'S STANDARD. The Phase 1 audit
+// (hotkeys-help-audit-v352.md) found this heritage
+// system sound in its bones -- a full rebindable map,
+// persisted in localStorage, jog keys pressing the
+// very buttons on screen -- and wanting in four
+// places: no provable guard against firing while the
+// operator is TYPING, blank feed/spindle override
+// defaults, no key for the Dimension Wizard or for
+// one-axis zeros, and wording only a programmer
+// would love. The block below is the fix: the factory
+// map in one function, plain names for every action,
+// and one guard standing in front of every binding.
+
+// The factory key map. Fresh installs start here;
+// the editor's "Put the keys back how they shipped"
+// button reapplies it; the two read this one list so
+// they can never drift apart. v3.5.2 completes the
+// defaults the old load-time backfill only half
+// gave: feed override Q/A and spindle override W/S
+// ship assigned. New actions: zeroX / zeroY / zeroZ
+// (one axis at a time -- they ship unassigned; the
+// panel offers them) and openFlattener (F).
+function sblHotkeyDefaults() {
+  return {
+    xP: "right", //X+
+    xM: "left", //X-
+    yP: "up", //Y+
+    yM: "down", //Y-
+    zP: "pageup", //Z+
+    zM: "pagedown", //Z-
+    aP: "2", //A+
+    aM: "1", //A-
+    stepP: "+", // Increase Step Size
+    stepM: "-", // Decrease Step Size
+    estop: "esc", // Abort / Emergency
+    playpause: "space", // Start, Pause, Resume
+    unlockAlarm: "end", // Clear Alarm
+    home: "home", // Home All
+    setzeroxyz: "insert", // Set ZERO XYZ
+    gotozeroxyz: "del", // go to zero xyz
+    incJogMode: "/", // Incremental Jog Mode
+    conJogMode: "*", // Continuous Jog Mode
+    froInc: "q", // Increase Feedrate Override
+    froDec: "a", // Decrease Feedrate Override
+    toInc: "w", // Increase Tool Speed Override
+    toDec: "s", // Decrease Tool Speed Override
+    jogSpeedM: "0", // Decrease Jog Speed
+    jogSpeedP: ".", // Increase Jog Speed
+    zeroX: "", // Set ZERO X only (v3.5.2)
+    zeroY: "", // Set ZERO Y only (v3.5.2)
+    zeroZ: "", // Set ZERO Z only (v3.5.2)
+    openFlattener: "f" // Open the Dimension Wizard (v3.5.2)
+  };
+}
+
+// Plain names for every action -- the editor's rows
+// and its conflict message speak in these, never in
+// the internal property names.
+var sblHotkeyLabels = {
+  xP: "Jog X+", xM: "Jog X-", yP: "Jog Y+", yM: "Jog Y-",
+  zP: "Jog Z+", zM: "Jog Z-", aP: "Jog A+", aM: "Jog A-",
+  stepP: "Bigger jog step", stepM: "Smaller jog step",
+  estop: "Stop the job now", playpause: "Run / Pause / Resume",
+  unlockAlarm: "Unlock (clear the alarm)", home: "Home the machine",
+  setzeroxyz: "Set zero (X, Y and Z)", gotozeroxyz: "Go to zero",
+  incJogMode: "One step at a time (incremental jog)",
+  conJogMode: "Jog while held (continuous jog)",
+  froInc: "Feed rate up", froDec: "Feed rate down",
+  toInc: "Spindle speed up", toDec: "Spindle speed down",
+  jogSpeedM: "Jog speed down", jogSpeedP: "Jog speed up",
+  zeroX: "Set zero (X only)", zeroY: "Set zero (Y only)",
+  zeroZ: "Set zero (Z only)", openFlattener: "Open the Dimension Wizard"
+};
+
+// The actions that move the machine or run a job.
+// The guard will not fire them while no machine is
+// connected. Stop (estop) is NOT in this list on
+// purpose: the stop key is never blocked.
+var sblHotkeyMachineActions = {
+  xP: 1, xM: 1, yP: 1, yM: 1, zP: 1, zM: 1, aP: 1, aM: 1,
+  home: 1, setzeroxyz: 1, gotozeroxyz: 1,
+  zeroX: 1, zeroY: 1, zeroZ: 1, playpause: 1
+};
+
+// Build the stored-map name of a key event ("q",
+// "ctrl+q", "right", "space", "esc", ...) -- the same
+// naming the editor's capture and the macro bindings
+// have always used, in one place. A press of a bare
+// modifier key names nothing ("").
+function sblHotkeyCombo(evt) {
+  if (!evt) { return ""; }
+  var newVal = "";
+  if (evt.altKey) { newVal += 'alt+'; }
+  if (evt.ctrlKey) { newVal += 'ctrl+'; }
+  if (evt.shiftKey) { newVal += 'shift+'; }
+  var k = (evt.key || "").toLowerCase();
+  if (k === 'alt' || k === 'control' || k === 'shift') { return ""; }
+  if (evt.keyCode === 32 || k === ' ') { newVal += 'space'; }
+  else if (k === 'escape') { newVal += 'esc'; }
+  else if (k === 'arrowleft') { newVal += 'left'; }
+  else if (k === 'arrowright') { newVal += 'right'; }
+  else if (k === 'arrowup') { newVal += 'up'; }
+  else if (k === 'arrowdown') { newVal += 'down'; }
+  else if (k === 'delete') { newVal += 'del'; }
+  else { newVal += k; }
+  return newVal;
+}
+
+// THE GUARD (v3.5.2). One capture-phase listener,
+// registered by bindKeys(), stands in front of every
+// shortcut binding in this file and answers for each
+// key press: "allow", "block-typing" or
+// "block-offline".
+//   block-typing -- the press is being typed into a
+//     text box, a dropdown, the console input or the
+//     G-code editor. A key being typed is TEXT: it
+//     must never jog the machine or fire an action.
+//     The one exception is the shortcut editor's own
+//     key boxes: pressing a key there ASSIGNS it, so
+//     the guard steps aside (returns "allow" at
+//     once, whatever the machine state).
+//   block-offline -- the press names a machine
+//     action and no machine is connected.
+// Unmapped keys, and the built-in F1/F5/F6, are
+// always allowed: they are not this file's business.
+function sblHotkeyGuard(evt) {
+  if (!evt) { return "allow"; }
+  var t = evt.target;
+  if (t && t.classList && t.classList.contains('keyboardshortcutinput')) {
+    return "allow"; // the editor's own key boxes: assignment, not a command
+  }
+  var combo = sblHotkeyCombo(evt);
+  if (!combo) { return "allow"; }
+  var action = null;
+  if (typeof keyboardShortcuts !== "undefined" && keyboardShortcuts) {
+    for (var prop in keyboardShortcuts) {
+      if (keyboardShortcuts[prop] && keyboardShortcuts[prop] === combo) { action = prop; break; }
+    }
+  }
+  var macroHit = false;
+  if (!action && typeof buttonsarray !== "undefined" && buttonsarray) {
+    for (var mi = 0; mi < buttonsarray.length; mi++) {
+      if (buttonsarray[mi].macrokeyboardshortcut && buttonsarray[mi].macrokeyboardshortcut === combo) { macroHit = true; break; }
+    }
+  }
+  if (!action && !macroHit) { return "allow"; }
+  if (t) {
+    var tag = (t.tagName || "").toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable === true) {
+      return "block-typing";
+    }
+  }
+  if (action && sblHotkeyMachineActions[action]) {
+    var cs = (typeof laststatus !== "undefined" && laststatus && laststatus.comms) ? laststatus.comms.connectionStatus : 0;
+    if (!(cs >= 2)) { return "block-offline"; }
+  }
+  return "allow";
+}
+
+var sblHotkeyGuardBound = false;
+
 $(document).ready(function() {
 
   if (localStorage.getItem('keyboardShortcuts')) {
@@ -40,36 +202,28 @@ $(document).ready(function() {
     if (!keyboardShortcuts.aP) {
       keyboardShortcuts.aP = "2"
     }
+    // SBL (v3.5.2): a stored map gains the new
+    // actions. === undefined on purpose: a key the
+    // operator deliberately cleared stays cleared.
+    if (keyboardShortcuts.zeroX === undefined) {
+      keyboardShortcuts.zeroX = ""
+    }
+    if (keyboardShortcuts.zeroY === undefined) {
+      keyboardShortcuts.zeroY = ""
+    }
+    if (keyboardShortcuts.zeroZ === undefined) {
+      keyboardShortcuts.zeroZ = ""
+    }
+    if (keyboardShortcuts.openFlattener === undefined) {
+      keyboardShortcuts.openFlattener = "f"
+    }
 
 
 
   } else {
-    keyboardShortcuts = {
-      xP: "right", //X+
-      xM: "left", //X-
-      yP: "up", //Y+
-      yM: "down", //Y-
-      zP: "pageup", //Z+
-      zM: "pagedown", //Z-
-      aP: "2", //A+
-      aM: "1", //A-
-      stepP: "+", // Increase Step Size
-      stepM: "-", // Decrease Step Size
-      estop: "esc", // Abort / Emergency
-      playpause: "space", // Start, Pause, Resume
-      unlockAlarm: "end", // Clear Alarm
-      home: "home", // Home All
-      setzeroxyz: "insert", // Set ZERO XYZ
-      gotozeroxyz: "del", // go to zero xyz
-      incJogMode: "/", // Incremental Jog Mode
-      conJogMode: "*", // Continuous Jog Mode
-      froInc: "", // Increase Feedrate Override
-      froDec: "", // Decrease Feedrate Override
-      toInc: "", // Increase Tool Speed Override
-      toDec: "", // Decrease Tool Speed Override
-      jogSpeedM: "0", // Increase Step Size
-      jogSpeedP: ".", // Decrease Step Size
-    }
+    // SBL (v3.5.2): fresh installs read the one
+    // factory map -- see sblHotkeyDefaults() above.
+    keyboardShortcuts = sblHotkeyDefaults();
   }
   bindKeys()
 
@@ -90,6 +244,26 @@ function bindKeys() {
 
 
   // console.log("Refreshing Keybindings")
+
+  // SBL (v3.5.2): THE GUARD stands in front of every
+  // binding below (and the macro bindings and the
+  // F-key listener). Capture phase: it sees each key
+  // press before any bubble-phase binding does, and
+  // a blocked press goes no further. Registered once
+  // -- bindKeys() runs again on every editor save,
+  // and the listener must not stack.
+  if (!sblHotkeyGuardBound) {
+    sblHotkeyGuardBound = true;
+    var sblGuardListener = function(evt) {
+      if (sblHotkeyGuard(evt) !== "allow") {
+        evt.stopPropagation();
+        evt.stopImmediatePropagation();
+        evt.preventDefault();
+      }
+    };
+    document.addEventListener('keydown', sblGuardListener, true);
+    document.addEventListener('keyup', sblGuardListener, true);
+  }
 
   // Bind for Electron Devtools
   document.addEventListener('keydown', function(evt) {
@@ -370,6 +544,42 @@ function bindKeys() {
       });
     }
 
+    // SBL (v3.5.2): one-axis zeros. The G-code is the
+    // same the DRO setzero buttons send (the X button
+    // sends 'G10 P0 L20 X0', and so on) -- no parallel
+    // logic.
+    if (keyboardShortcuts.zeroX && keyboardShortcuts.zeroX.length) {
+      $(document).bind('keydown', keyboardShortcuts.zeroX, function(e) {
+        e.preventDefault();
+        sendGcode('G10 P0 L20 X0')
+      });
+    }
+
+    if (keyboardShortcuts.zeroY && keyboardShortcuts.zeroY.length) {
+      $(document).bind('keydown', keyboardShortcuts.zeroY, function(e) {
+        e.preventDefault();
+        sendGcode('G10 P0 L20 Y0')
+      });
+    }
+
+    if (keyboardShortcuts.zeroZ && keyboardShortcuts.zeroZ.length) {
+      $(document).bind('keydown', keyboardShortcuts.zeroZ, function(e) {
+        e.preventDefault();
+        sendGcode('G10 P0 L20 Z0')
+      });
+    }
+
+    // SBL (v3.5.2): open the Dimension (Surfacing /
+    // Flattening) Wizard -- populateSurfaceToolForm()
+    // is the exact call the ribbon button and the
+    // Wizards & Tools menu item make.
+    if (keyboardShortcuts.openFlattener && keyboardShortcuts.openFlattener.length) {
+      $(document).bind('keydown', keyboardShortcuts.openFlattener, function(e) {
+        e.preventDefault();
+        populateSurfaceToolForm();
+      });
+    }
+
     if (keyboardShortcuts.incJogMode.length) {
       $(document).bind('keydown', keyboardShortcuts.incJogMode, function(e) {
         e.preventDefault();
@@ -459,182 +669,82 @@ function bindKeys() {
 
 function keyboardShortcutsEditor() {
 
+  // SBL (keyboard-v3, v3.5.2, Dec 13 2026): the
+  // editor rebuilt in plain language. Same mechanics
+  // as it ever had -- click a key box, press the key,
+  // Save and apply rebinds -- but every action is
+  // explained in a few plain words, the groups follow
+  // the work (moving / running / speed / zeroing /
+  // the program), a taken key is refused with a
+  // sentence that names the action that owns it, and
+  // "Put the keys back how they shipped" restores
+  // sblHotkeyDefaults() in one tap.
+  function keyRow(prop, fieldId, label, expl) {
+    return `<div class="row mb-1 ml-1 mr-1">
+        <label class="cell-sm-6">` + label + (expl ? `<br><span class="text-small fg-gray">` + expl + `</span>` : ``) + `</label>
+        <div class="cell-sm-6">
+          <input type="text" class="keyboardshortcutinput" readonly id="` + fieldId + `" value="` + (keyboardShortcuts[prop] || "") + `" placeholder="Not set" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#` + fieldId + `').addClass('primary').addClass('newKeyAssignment')">
+        </div>
+      </div>`;
+  }
+  function groupRow(name) {
+    return `<div class="row mb-1 ml-1 mr-1"><div class="cell-sm-12"><b>` + name + `</b></div></div>`;
+  }
+
   var template = `
   <span class="text-small fg-red" id="alreadyAssignedWarnShortcut" style="display: none;"></span>
-  <div class="p-0 m-0" style="overflow-y: auto; height: calc(100vh - 430px);">
-    <form id="keyboardAssignmentForm">
-      <div class="row mb-1 ml-1 mr-1">
-        <div class="cell-sm-12">
-          <span class="text-small">Click below to assign a new Keyboard Shortcut / combination to a function. Ctrl, Alt and Shift can be added to create combinations.</span>
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-stop fg-openbuilds fa-fw"></i> Stop / Abort</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="stopnewKey" value="` + keyboardShortcuts.estop + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#stopnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-play fg-openbuilds fa-fw"></i> Run / <i class="fas fa-pause fg-openbuilds fa-fw"></i> Pause</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="playPausenewKey" value="` + keyboardShortcuts.playpause + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#playPausenewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-crosshairs fg-openbuilds fa-fw"></i> Setzero XYZ</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="setzeroxyznewKey" value="` + keyboardShortcuts.setzeroxyz + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#setzeroxyznewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-chart-line fg-openbuilds fa-fw"></i> Goto XYZ Zero</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="gotozeroxyznewKey" value="` + keyboardShortcuts.gotozeroxyz + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#gotozeroxyznewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-bell fg-openbuilds fa-fw"></i> Unlock Alarm</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="unlocknewKey" value="` + keyboardShortcuts.unlockAlarm + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#unlocknewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-home fg-openbuilds fa-fw"></i> Home</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="homenewKey"  value="` + keyboardShortcuts.home + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#homenewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-left fg-red fa-fw"></i> Jog X-</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="xMnewKey"  value="` + keyboardShortcuts.xM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#xMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-right fg-red fa-fw"></i> Jog X+</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="xPnewKey" value="` + keyboardShortcuts.xP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#xPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-down fg-green fa-fw"></i> Jog Y-</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="yMnewKey" value="` + keyboardShortcuts.yM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#yMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-up fg-green fa-fw"></i> Jog Y+</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="yPnewKey" value="` + keyboardShortcuts.yP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#yPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-down fg-blue fa-fw"></i>Jog Z-</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="zMnewKey" value="` + keyboardShortcuts.zM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#zMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-arrow-up fg-blue fa-fw"></i> Jog Z+</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="zPnewKey" value="` + keyboardShortcuts.zP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#zPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-undo fg-orange fa-fw"></i> Jog A-</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="aMnewKey" value="` + keyboardShortcuts.aM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#aMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-redo fg-orange fa-fw"></i> Jog A+</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="aPnewKey" value="` + keyboardShortcuts.aP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#aPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-minus fg-openbuilds fa-fw"></i> Decrease Step Size<br><span class="text-small">For Incremental Jogging</span></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="stepMnewKey" value="` + keyboardShortcuts.stepM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#stepMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-plus fg-openbuilds fa-fw"></i> Increase Step Size<br><span class="text-small">For Incremental Jogging</span></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="stepPnewKey" value="` + keyboardShortcuts.stepP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#stepPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-fast-backward fg-openbuilds fa-fw"></i> Decrease Jog Speed</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="jogSpeedMnewKey" value="` + keyboardShortcuts.jogSpeedM + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#jogSpeedMnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-fast-forward fg-openbuilds fa-fw"></i> Increase Jog Speed</label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="jogSpeedPnewKey" value="` + keyboardShortcuts.jogSpeedP + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#jogSpeedPnewKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-step-forward fg-openbuilds fa-fw"></i> Incremental Jog Mode<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="incJogModeKey" value="` + keyboardShortcuts.incJogMode + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#incJogModeKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-running fg-openbuilds fa-fw"></i> Continuous Jog Mode<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="conJogModeKey" value="` + keyboardShortcuts.conJogMode + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#conJogModeKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-level-up-alt fg-openbuilds fa-fw"></i> Increase Feed Override<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="froIncKey" value="` + keyboardShortcuts.froInc + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#froIncKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="fas fa-level-down-alt fg-openbuilds fa-fw"></i> Decrease Feed Override<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="froDecKey" value="` + keyboardShortcuts.froDec + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#froDecKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="far fa-hand-point-up fg-openbuilds fa-fw"></i> Increase Tool Override<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="toIncKey" value="` + keyboardShortcuts.toInc + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#toIncKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-      <div class="row mb-1 ml-1 mr-1">
-        <label class="cell-sm-6"><i class="far fa-hand-point-down fg-openbuilds fa-fw"></i>  Decrease Tool Override<br></label>
-        <div class="cell-sm-6">
-          <input type="text" class="keyboardshortcutinput" readonly id="toDecKey" value="` + keyboardShortcuts.toDec + `" onclick="$('.keyboardshortcutinput').removeClass('primary').removeClass('newKeyAssignment'); $('#toDecKey').addClass('primary').addClass('newKeyAssignment')">
-        </div>
-      </div>
-
-
+  <p class="text-small">These keys run the machine from your keyboard, all through the program &mdash; <b>except while you are typing in a box</b>. If you are typing, every key is just typing, and no key here can move the machine or start anything.</p>
+  <p class="text-small">To change a key: click its box, then press the key you want. You can hold Ctrl, Alt or Shift to make a combination. Two actions can never share a key &mdash; if a key is already taken, the program tells you whose it is and will not steal it.</p>
+  <div class="p-0 m-0" style="overflow-y: auto; height: calc(100vh - 470px);">
+    <form id="keyboardAssignmentForm">`
+    + groupRow("Moving the machine")
+    + keyRow("xM", "xMnewKey", "Jog X &minus;", "Moves the cutter to the left")
+    + keyRow("xP", "xPnewKey", "Jog X +", "Moves the cutter to the right")
+    + keyRow("yM", "yMnewKey", "Jog Y &minus;", "Moves the cutter toward you")
+    + keyRow("yP", "yPnewKey", "Jog Y +", "Moves the cutter away from you")
+    + keyRow("zM", "zMnewKey", "Jog Z &minus;", "Lowers the cutter")
+    + keyRow("zP", "zPnewKey", "Jog Z +", "Raises the cutter")
+    + keyRow("aM", "aMnewKey", "Jog A &minus;", "Turns the 4th axis one way (only if your machine has one)")
+    + keyRow("aP", "aPnewKey", "Jog A +", "Turns the 4th axis the other way")
+    + keyRow("stepM", "stepMnewKey", "Smaller jog step", "Each jog moves less")
+    + keyRow("stepP", "stepPnewKey", "Bigger jog step", "Each jog moves more")
+    + keyRow("jogSpeedM", "jogSpeedMnewKey", "Jog speed down", "Jogging goes slower")
+    + keyRow("jogSpeedP", "jogSpeedPnewKey", "Jog speed up", "Jogging goes faster")
+    + keyRow("incJogMode", "incJogModeKey", "One step at a time", "A key press jogs one step, then stops")
+    + keyRow("conJogMode", "conJogModeKey", "Jog while held", "The machine keeps jogging while you hold the key")
+    + groupRow("Running the job")
+    + keyRow("playpause", "playPausenewKey", "Run / Pause / Resume", "Starts the job; while it runs, pauses it; while paused, starts it again")
+    + keyRow("estop", "stopnewKey", "Stop the job now", "Stops everything right away. This key is never blocked.")
+    + keyRow("unlockAlarm", "unlocknewKey", "Unlock", "Clears the alarm so the machine can move again")
+    + keyRow("home", "homenewKey", "Home the machine", "Sends every axis to its home switches")
+    + groupRow("Speed while a job is running")
+    + keyRow("froInc", "froIncKey", "Feed rate up", "The job runs faster")
+    + keyRow("froDec", "froDecKey", "Feed rate down", "The job runs slower")
+    + keyRow("toInc", "toIncKey", "Spindle speed up", "The spindle turns faster")
+    + keyRow("toDec", "toDecKey", "Spindle speed down", "The spindle turns slower")
+    + groupRow("Zero &mdash; telling the machine where 0 is")
+    + keyRow("setzeroxyz", "setzeroxyznewKey", "Set zero &mdash; X, Y and Z", "Tells the machine: right here is 0, for all three axes")
+    + keyRow("zeroX", "zeroXnewKey", "Set zero &mdash; X only", "Right here is 0 for X. Y and Z keep their zeros")
+    + keyRow("zeroY", "zeroYnewKey", "Set zero &mdash; Y only", "Right here is 0 for Y. X and Z keep their zeros")
+    + keyRow("zeroZ", "zeroZnewKey", "Set zero &mdash; Z only", "Right here is 0 for Z. X and Y keep their zeros")
+    + keyRow("gotozeroxyz", "gotozeroxyznewKey", "Go to zero", "Moves the cutter back to 0, 0, 0")
+    + groupRow("The program")
+    + keyRow("openFlattener", "openFlattenernewKey", "Open the Dimension Wizard", "Opens the slab measuring and flattening wizard")
+    + `
     </form>
-
-  </div>`
+  </div>
+  <p class="text-small fg-gray">F1 (Troubleshooting), F5 (reload the screen) and F6 (jump to the console) are built into the program and cannot be changed.</p>`;
 
   Metro.dialog.create({
-    title: "<i class='far fa-keyboard fa-fw'></i> Customize Keyboard Shortcuts",
+    title: "<i class='far fa-keyboard fa-fw'></i> Keyboard Shortcuts",
     toTop: true,
     content: template,
-    width: 600,
+    width: 640,
     clsDialog: 'dark',
     actions: [{
         caption: "Save and apply",
         cls: "js-dialog-close success",
         onclick: function() {
-          // do something
           keyboardShortcuts.xP = $('#xPnewKey').val()
           keyboardShortcuts.xM = $('#xMnewKey').val()
           keyboardShortcuts.yP = $('#yPnewKey').val()
@@ -645,10 +755,8 @@ function keyboardShortcutsEditor() {
           keyboardShortcuts.aM = $('#aMnewKey').val()
           keyboardShortcuts.stepP = $('#stepPnewKey').val()
           keyboardShortcuts.stepM = $('#stepMnewKey').val()
-
           keyboardShortcuts.jogSpeedP = $('#jogSpeedPnewKey').val()
           keyboardShortcuts.jogSpeedM = $('#jogSpeedMnewKey').val()
-
           keyboardShortcuts.estop = $('#stopnewKey').val()
           keyboardShortcuts.playpause = $('#playPausenewKey').val()
           keyboardShortcuts.unlockAlarm = $('#unlocknewKey').val()
@@ -657,12 +765,25 @@ function keyboardShortcutsEditor() {
           keyboardShortcuts.incJogMode = $("#incJogModeKey").val()
           keyboardShortcuts.conJogMode = $("#conJogModeKey").val()
           keyboardShortcuts.gotozeroxyz = $("#gotozeroxyznewKey").val()
-
-
           keyboardShortcuts.froInc = $("#froIncKey").val()
           keyboardShortcuts.froDec = $("#froDecKey").val()
           keyboardShortcuts.toInc = $("#toIncKey").val()
           keyboardShortcuts.toDec = $("#toDecKey").val()
+          keyboardShortcuts.zeroX = $("#zeroXnewKey").val()
+          keyboardShortcuts.zeroY = $("#zeroYnewKey").val()
+          keyboardShortcuts.zeroZ = $("#zeroZnewKey").val()
+          keyboardShortcuts.openFlattener = $("#openFlattenernewKey").val()
+          bindKeys()
+        }
+      },
+      {
+        caption: "Put the keys back how they shipped",
+        cls: "js-dialog-close",
+        onclick: function() {
+          var d = sblHotkeyDefaults();
+          for (var prop in d) {
+            keyboardShortcuts[prop] = d[prop];
+          }
           bindKeys()
         }
       },
@@ -677,58 +798,50 @@ function keyboardShortcutsEditor() {
   });
   $('#keyboardAssignmentForm').bind('keydown', null, function(e) {
     e.preventDefault();
-    console.log(e)
-    var newVal = "";
-    if (e.altKey) {
-      newVal += 'alt+'
+    var newVal = sblHotkeyCombo(e);
+    if (!newVal) {
+      return; // a bare Ctrl / Alt / Shift press names no key
     }
-    if (e.ctrlKey) {
-      newVal += 'ctrl+'
+    var $field = $('.newKeyAssignment');
+    if (!$field.length) {
+      return;
     }
-    if (e.shiftKey) {
-      newVal += 'shift+'
-    }
-
-    if (e.key.toLowerCase() != 'alt' && e.key.toLowerCase() != 'control' && e.key.toLowerCase() != 'shift') {
-      // Handle MetroUI naming non-standards of some keys
-      if (e.keyCode == 32) {
-        newVal += 'space';
-      } else if (e.key.toLowerCase() == 'escape') {
-        newVal += 'esc';
-      } else if (e.key.toLowerCase() == 'arrowleft') {
-        newVal += 'left';
-      } else if (e.key.toLowerCase() == 'arrowright') {
-        newVal += 'right';
-      } else if (e.key.toLowerCase() == 'arrowup') {
-        newVal += 'up';
-      } else if (e.key.toLowerCase() == 'arrowdown') {
-        newVal += 'down';
-      } else if (e.key.toLowerCase() == 'delete') {
-        newVal += 'del';
-      } else {
-        newVal += e.key.toLowerCase();
-      }
-      var inUse = keyInUse(newVal).inUse;
-      if ($('.newKeyAssignment').val() == newVal) {
-        $('#alreadyAssignedWarnShortcut').hide();
-        $('.newKeyAssignment').removeClass('alert').addClass('primary')
-      } else {
-        if (inUse) {
-          console.log(newVal + " is already in use")
-          $('#alreadyAssignedWarnShortcut').show();
-          $('#alreadyAssignedWarnShortcut').appendTo($('.newKeyAssignment').parent());
-          $('.newKeyAssignment').removeClass('primary').addClass('alert')
-          $('#alreadyAssignedWarnShortcut').html("\"" + newVal + "\" is already assigned to " + keyInUse(newVal).source);
+    if ($field.val() == newVal) {
+      $('#alreadyAssignedWarnShortcut').hide();
+      $field.removeClass('alert').addClass('primary')
+    } else {
+      var use = keyInUse(newVal);
+      if (use.inUse) {
+        // SBL (v3.5.2): the refusal in plain words,
+        // naming the action that owns the key. The
+        // taken key is NOT written into the box --
+        // a conflict is refused, never stolen.
+        var who = use.source || "";
+        var msg;
+        if (who.indexOf("keyboard:") === 0) {
+          var whose = who.substring(9);
+          if (sblHotkeyLabels[whose]) {
+            msg = "\"" + newVal + "\" is already the key for " + sblHotkeyLabels[whose] + ". Two actions cannot share a key &mdash; pick a different key, or change that one first.";
+          } else {
+            msg = "\"" + newVal + "\" is already the key for " + whose.replace(/<[^>]*>/g, "").trim() + ". Two actions cannot share a key &mdash; pick a different key, or change that one first.";
+          }
+        } else if (who.indexOf("macro:") === 0) {
+          msg = "\"" + newVal + "\" is already the key for the macro \"" + who.substring(6) + "\". Two actions cannot share a key &mdash; pick a different key, or change the macro's key first.";
+        } else if (who.indexOf("internal:") === 0) {
+          msg = "\"" + newVal + "\" is built into the program and cannot be given to another action. Pick a different key.";
         } else {
-          $('#alreadyAssignedWarnShortcut').hide();
-          $('.newKeyAssignment').removeClass('alert').addClass('primary')
-          $('.newKeyAssignment').val(newVal)
+          msg = "\"" + newVal + "\" is already in use. Two actions cannot share a key &mdash; pick a different key.";
         }
+        $('#alreadyAssignedWarnShortcut').show();
+        $('#alreadyAssignedWarnShortcut').appendTo($field.parent());
+        $field.removeClass('primary').addClass('alert')
+        $('#alreadyAssignedWarnShortcut').html(msg);
+      } else {
+        $('#alreadyAssignedWarnShortcut').hide();
+        $field.removeClass('alert').addClass('primary')
+        $field.val(newVal)
       }
-
-
     }
-
   });
 
 }

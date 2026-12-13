@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>SBL Mission Control Update</title>
+<!-- SBL In-Program Updater window (update-v1.html, v3.2.0, Dec 13 2026).
+     Modeled on the OBS Studio Update window (Dennis's screenshot,
+     Dec 13 2026 ~12:53 EST): a status line, a progress bar, Hide Log /
+     Show Log and Cancel buttons, and a scrolling log pane listing
+     every file as it downloads. The window carries the install phase
+     too (backup / install / SHA-256 log lines, then Restart Now).
+     All state comes from the server (sbl-updater.js in index.js) as
+     'sblUpdState' broadcasts; the buttons emit the sblUpd* events the
+     server routes to the updater. This page holds no logic of its
+     own beyond showing what the server says. -->
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #1e1e1e;
+    color: #f0f0f0;
+    font-family: Arial, Helvetica, sans-serif;
+    height: 100%;
+  }
+  body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+  }
+  #head {
+    font-size: 16px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+  }
+  #sblUpdVersions {
+    font-size: 12px;
+    color: #aaa;
+    margin-top: 2px;
+    min-height: 15px;
+  }
+  #sblUpdStatus {
+    font-size: 13px;
+    margin: 12px 0 6px 0;
+    min-height: 17px;
+  }
+  #sblUpdBarWrap {
+    height: 16px;
+    background: #333;
+    border: 1px solid #555;
+    border-radius: 3px;
+    overflow: hidden;
+    flex: none;
+  }
+  #sblUpdBar {
+    height: 100%;
+    width: 0%;
+    background: #7ac142;
+    transition: width 0.2s ease;
+  }
+  #sblUpdBar.ind {
+    width: 100%;
+    opacity: 0.55;
+  }
+  #sblUpdNotesWrap {
+    margin-top: 10px;
+    border: 1px solid #444;
+    border-radius: 3px;
+    padding: 6px 8px;
+    max-height: 110px;
+    overflow-y: auto;
+    flex: none;
+  }
+  #sblUpdNotesWrap .lbl {
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: #aaa;
+    margin-bottom: 4px;
+  }
+  #sblUpdNotes {
+    margin: 0;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  #sblUpdLog {
+    margin-top: 10px;
+    background: #141414;
+    border: 1px solid #444;
+    border-radius: 3px;
+    padding: 6px 8px;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 60px;
+  }
+  #btnRow {
+    display: flex;
+    align-items: center;
+    margin-top: 10px;
+    flex: none;
+  }
+  #btnRow .spacer { flex: 1; }
+  #btnRow button {
+    background: #2d2d2d;
+    color: #f0f0f0;
+    border: 1px solid #666;
+    border-radius: 3px;
+    font-size: 13px;
+    padding: 5px 14px;
+    margin-left: 8px;
+    cursor: pointer;
+  }
+  #btnRow button:first-child { margin-left: 0; }
+  #btnRow button:hover { background: #3a3a3a; }
+  #btnRow button:disabled { opacity: 0.45; cursor: default; }
+  #btnInstall, #btnRestart {
+    background: #2e5e1e;
+    border-color: #7ac142;
+    font-weight: bold;
+  }
+  #btnInstall:hover, #btnRestart:hover { background: #386f24; }
+</style>
+</head>
+<body>
+  <div id="head">SBL Mission Control Update</div>
+  <div id="sblUpdVersions"></div>
+  <div id="sblUpdStatus">Starting...</div>
+  <div id="sblUpdBarWrap"><div id="sblUpdBar"></div></div>
+  <div id="sblUpdNotesWrap" style="display:none;">
+    <div class="lbl">WHAT'S NEW</div>
+    <pre id="sblUpdNotes"></pre>
+  </div>
+  <div id="sblUpdLog"></div>
+  <div id="btnRow">
+    <button id="btnHideLog">Hide Log</button>
+    <span class="spacer"></span>
+    <button id="btnInstall" style="display:none;">Install Update</button>
+    <button id="btnRestart" style="display:none;">Restart Now</button>
+    <button id="btnCancel">Cancel</button>
+    <button id="btnClose">Close</button>
+  </div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  var socket = io();
+  var logVisible = true;
+
+  function el(id) { return document.getElementById(id); }
+
+  function render(st) {
+    if (!st) {
+      return;
+    }
+    el('sblUpdStatus').textContent = st.statusText || '';
+    var versions = 'SBL Mission Control v' + st.currentVersion;
+    if (st.latestVersion) {
+      versions += '  ->  v' + st.latestVersion + ' available';
+    }
+    el('sblUpdVersions').textContent = versions;
+    var bar = el('sblUpdBar');
+    if (typeof st.progress === 'number' && st.progress >= 0) {
+      bar.className = '';
+      bar.style.width = st.progress + '%';
+    } else {
+      bar.className = 'ind';
+      bar.style.width = '100%';
+    }
+    var notesWrap = el('sblUpdNotesWrap');
+    if (st.notes && (st.phase === 'ready' || st.phase === 'installed' || st.phase === 'installing')) {
+      notesWrap.style.display = '';
+      el('sblUpdNotes').textContent = st.notes;
+    } else {
+      notesWrap.style.display = 'none';
+    }
+    var logPane = el('sblUpdLog');
+    logPane.textContent = (st.log || []).join('\n');
+    logPane.scrollTop = logPane.scrollHeight;
+    el('btnCancel').style.display = st.canCancel ? '' : 'none';
+    el('btnInstall').style.display = st.canInstall ? '' : 'none';
+    el('btnRestart').style.display = st.canRestart ? '' : 'none';
+  }
+
+  socket.on('sblUpdState', render);
+  socket.on('connect', function() {
+    socket.emit('sblUpdGetState');
+  });
+
+  el('btnHideLog').addEventListener('click', function() {
+    logVisible = !logVisible;
+    el('sblUpdLog').style.display = logVisible ? '' : 'none';
+    el('btnHideLog').textContent = logVisible ? 'Hide Log' : 'Show Log';
+  });
+  el('btnCancel').addEventListener('click', function() {
+    socket.emit('sblUpdCancel');
+  });
+  el('btnInstall').addEventListener('click', function() {
+    socket.emit('sblUpdInstall');
+  });
+  el('btnRestart').addEventListener('click', function() {
+    socket.emit('sblUpdRestart');
+  });
+  el('btnClose').addEventListener('click', function() {
+    socket.emit('sblUpdClose');
+  });
+</script>
+</body>
+</html>

@@ -8,6 +8,14 @@ paste-ready for a GitHub Release page.
 
 ---
 
+## v3.5.4 — SBL Mission Control TEST RELEASE (published to GitHub)
+
+*December 13, 2026*
+
+**The program has a new name — SBL Mission Control — and this is a test release.** Download it, run it on your machine, and report what's wrong and what you need via GitHub Issues (the in-program Feedback button lands there too). This release rolls up everything built and shop-tested locally since v3.1.12: the Dimension Wizard with stored 0,0 and counter-offer, the guided loop walk, Tool Setup + Tool Sheet, built-in searchable Help for every dialog, hardened hotkeys with the typing guard, the in-program updater, and resume-by-position. Full notes on the release page: https://github.com/struckbylightningpa-creator/OpenBuilds-CONTROL/releases/tag/v3.5.4
+
+**Testing:** harness-v3.5.4.js — **1240 passed, 0 failed**. Deployed to the shop laptop Dec 13, 2026 (DEPLOY-V354-OK, SHA-256 verified); published tree SHA-256-verified 767/767 against the deployed laptop tree.
+
 ## v2.0.1 — Duplicate-Job Guard
 
 *December 9, 2026*

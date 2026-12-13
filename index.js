@@ -44,7 +44,7 @@ function debug_log() {
   }
 } // end Debug Logger
 
-debug_log("Starting OpenBuilds CONTROL v" + require('./package').version)
+debug_log("Starting SBL Mission Control v" + require('./package').version)
 
 var config = {};
 config.webPorts = [3000, 3020, 3200, 3220]
@@ -315,6 +315,54 @@ try {
   debug_log('[Projects] engine unavailable: ' + projectsRequireErr.message);
   projectsEngine = null;
 }
+
+// --- SBL In-Program Updater (index-v32, v3.2.0, Dec 13 2026) BEGIN ----
+// Dennis's ask (Dec 12 2026 ~16:44 EST): "in the main program, can we
+// have a function to find updates in the git?" -- check automatically,
+// then download; install stays on his tap and is locked out while a
+// job runs. The download/install window is modeled on OBS Studio's
+// updater (Dennis, Dec 13 2026 ~12:53 EST, with his screenshot): a
+// status line, a progress bar, Hide Log / Cancel buttons, and a
+// scrolling log listing every file as it comes down. The engine lives
+// in sbl-updater.js (same folder as this file); releases are GitHub
+// releases on Dennis's fork carrying sbl-update-manifest.json. If the
+// module fails to load, the updater is simply unavailable -- job
+// control is never affected.
+var sblUpdater = null;
+try {
+  sblUpdater = require('./sbl-updater.js').createUpdater({
+    appDir: __dirname,
+    userDataDir: resumeStateDir,
+    currentVersion: require('./package').version,
+    isElectron: isElectron(),
+    getStatus: function() {
+      return status;
+    },
+    getWebPort: function() {
+      return config.webPort;
+    },
+    getElectron: function() {
+      try {
+        return {
+          app: electronApp,
+          BrowserWindow: BrowserWindow
+        };
+      } catch (sblUpdElectronErr) {
+        return null;
+      }
+    },
+    emit: function(sblUpdEvt, sblUpdData) {
+      io.sockets.emit(sblUpdEvt, sblUpdData);
+    },
+    log: function(sblUpdMsg) {
+      debug_log(sblUpdMsg);
+    }
+  });
+} catch (sblUpdaterErr) {
+  debug_log('[Updater] unavailable: ' + sblUpdaterErr.message);
+  sblUpdater = null;
+}
+// --- SBL In-Program Updater (index-v32, v3.2.0, Dec 13 2026) END ------
 
 // Mirror the active project run into the broadcast status so the
 // frontend (e.g. the startup recovery prompt) can name the project
@@ -2439,7 +2487,7 @@ app.get('/activate', (req, res) => {
   debug_log(req.hostname)
   res.header("Access-Control-Allow-Origin", "*");
   res.header("Access-Control-Allow-Headers", "Origin, X-Requested-With, Content-Type, Accept");
-  res.send('Host: ' + req.hostname + ' asked to activate OpenBuilds CONTROL v' + require('./package').version);
+  res.send('Host: ' + req.hostname + ' asked to activate SBL Mission Control v' + require('./package').version);
   showJogWindow()
   setTimeout(function() {
     io.sockets.emit('activate', req.hostname);
@@ -2608,6 +2656,12 @@ io.on("connection", function(socket) {
   frontEndUpdateLoop = setInterval(function() {
     resumeRestoreAvailability();
     sblRefreshJobProgress();
+    // SBL (index-v33, v3.5.0, Dec 13 2026): the status
+    // broadcast carries the Mini DRO window's state --
+    // the slab loop walk (item I) reads laststatus.
+    // miniDroOpen to show the DRO for the whole walk
+    // and hand it back exactly as it found it.
+    status.miniDroOpen = !!(miniDroWindow && !miniDroWindow.isDestroyed() && miniDroWindow.isVisible());
     io.sockets.emit("status", status);
   }, 100);
 
@@ -2907,6 +2961,53 @@ io.on("connection", function(socket) {
     toggleMiniDroWindow();
   });
 
+  // SBL In-Program Updater (index-v32, v3.2.0, Dec 13 2026): the main
+  // window's "Check for Updates" ribbon button, its "Update Ready"
+  // badge, and the updater window's own buttons all speak these
+  // events; the engine is sbl-updater.js (see its wiring block
+  // above). State flows back as 'sblUpdState' broadcasts.
+  socket.on('sblUpdCheck', function() {
+    if (sblUpdater) {
+      sblUpdater.manualCheck();
+    }
+  });
+
+  socket.on('sblUpdOpen', function() {
+    if (sblUpdater) {
+      sblUpdater.showWindow();
+    }
+  });
+
+  socket.on('sblUpdInstall', function() {
+    if (sblUpdater) {
+      sblUpdater.install();
+    }
+  });
+
+  socket.on('sblUpdCancel', function() {
+    if (sblUpdater) {
+      sblUpdater.cancel();
+    }
+  });
+
+  socket.on('sblUpdRestart', function() {
+    if (sblUpdater) {
+      sblUpdater.restart();
+    }
+  });
+
+  socket.on('sblUpdClose', function() {
+    if (sblUpdater) {
+      sblUpdater.closeWindow();
+    }
+  });
+
+  socket.on('sblUpdGetState', function() {
+    if (sblUpdater) {
+      socket.emit('sblUpdState', sblUpdater.getState());
+    }
+  });
+
   // SBL v3.1: the main frontend reports its units choice here (on
   // load and on every mm/inch toggle) so the broadcast -- and with it
   // the Mini DRO -- mirrors the main window's DRO units.
@@ -3002,7 +3103,7 @@ io.on("connection", function(socket) {
       center: true,
       resizable: true,
       maximizable: true,
-      title: "OpenBuilds CONTROL: Chromium's GPU Report",
+      title: "SBL Mission Control: Chromium's GPU Report",
       frame: true,
       autoHideMenuBar: true,
       //icon: '/app/favicon.png',
@@ -5010,7 +5111,7 @@ function parseFeedback(data) {
         pause();
         var output = {
           'command': '[external from hardware]',
-          'response': "OpenBuilds CONTROL received a FEEDHOLD notification from Grbl: This could be due to someone pressing the HOLD button (if connected)",
+          'response': "SBL Mission Control received a FEEDHOLD notification from Grbl: This could be due to someone pressing the HOLD button (if connected)",
           'type': 'info'
         }
         io.sockets.emit('data', output);
@@ -5026,7 +5127,7 @@ function parseFeedback(data) {
         stop(true);
         var output = {
           'command': '[external from hardware]',
-          'response': "OpenBuilds CONTROL received a RESET/ABORT notification from Grbl: This could be due to someone pressing the RESET/ABORT button (if connected)",
+          'response': "SBL Mission Control received a RESET/ABORT notification from Grbl: This could be due to someone pressing the RESET/ABORT button (if connected)",
           'type': 'info'
         }
         io.sockets.emit('data', output);
@@ -5037,7 +5138,7 @@ function parseFeedback(data) {
         unpause();
         var output = {
           'command': '[external from hardware]',
-          'response': "OpenBuilds CONTROL received a CYCLESTART/RESUME notification from Grbl: This could be due to someone pressing the CYCLESTART/RESUME button (if connected)",
+          'response': "SBL Mission Control received a CYCLESTART/RESUME notification from Grbl: This could be due to someone pressing the CYCLESTART/RESUME button (if connected)",
           'type': 'info'
         }
         io.sockets.emit('data', output);
@@ -5562,6 +5663,20 @@ if (isElectron()) {
         showJogWindow()
       }
 
+      // SBL In-Program Updater (index-v32, v3.2.0, Dec 13 2026):
+      // one quiet check shortly after launch. If a newer release
+      // is published, the updater window opens and the download
+      // is watched there; if there is nothing new, nothing shows.
+      if (sblUpdater) {
+        setTimeout(function() {
+          try {
+            sblUpdater.autoCheck();
+          } catch (sblUpdAutoErr) {
+            debug_log('[Updater] auto-check failed to start: ' + sblUpdAutoErr.message);
+          }
+        }, 12000);
+      }
+
     }
 
     function createMenu() {
@@ -5644,7 +5759,7 @@ if (isElectron()) {
             showJogWindow()
           }
         }, {
-          label: 'Quit SBL Control (Disables all integration until started again)',
+          label: 'Quit SBL Mission Control (Disables all integration until started again)',
           click() {
             if (appIcon) {
               appIcon.destroy();
@@ -5671,17 +5786,26 @@ if (isElectron()) {
           appIcon.setContextMenu(contextMenu)
         }
 
-        if (appIcon) {
-          appIcon.displayBalloon({
-            icon: nativeImage.createFromPath(iconPath),
-            title: "SBL Control Started",
-            // content: "OpenBuilds CONTROL has started successfully: Active on " + ip.address() + ":" + config.webPort
-            content: "SBL Control has started successfully"
-          })
-        }
+        // SBL (index-v31, v3.1.18, Dec 13 2026): NO startup
+        // balloon. The tray balloon this spot used to fire
+        // ("SBL Control Started") is rendered by Windows as
+        // its own little box in the bottom-right corner of
+        // the screen, headed with the app name the OS has
+        // registered for the "openbuilds.control"
+        // AppUserModelId -- "OpenBuilds CONTROL". Dennis,
+        // watching the program start (~12:33 EST): a little
+        // box shows in the right hand corner headed
+        // "OpenBuilds CONTROL", and it goes away when the
+        // splash goes away. His order: that header is GONE.
+        // A toast header cannot be blanked from the app --
+        // the only way to remove it is not to show the box,
+        // so the balloon is not fired. The tray icon, its
+        // context menu and its click handlers are unchanged;
+        // the balloon-click handler above simply never
+        // fires now.
       } else {
         const dockMenu = Menu.buildFromTemplate([{
-          label: 'Quit SBL Control (Disables all integration until started again)',
+          label: 'Quit SBL Mission Control (Disables all integration until started again)',
           click() {
             // appIcon.destroy();
             electronApp.exit(0);
@@ -5704,7 +5828,7 @@ if (isElectron()) {
         center: true,
         resizable: true,
         maximizable: true,
-        title: "OpenBuilds CONTROL ",
+        title: "SBL Mission Control ",
         frame: false,
         autoHideMenuBar: true,
         //icon: '/app/favicon.png',

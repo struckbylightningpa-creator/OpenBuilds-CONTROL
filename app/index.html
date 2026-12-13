@@ -2,7 +2,7 @@
 <html lang="en">
 
   <head>
-    <title>Struck By Lightning CONTROL</title>
+    <title>SBL Mission Control</title>
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
     <meta name="author" content="">
@@ -35,6 +35,14 @@
         max-height: calc(100vh - 24px) !important;
         overflow-y: auto !important;
       }
+      /* SBL (v3.1.14): the surfacing wizard dialogues size
+         to their content (fit-content, the sbl-dialog-fit
+         class) so no horizontal scrollbar ever appears;
+         this cap keeps them inside the viewport on small
+         screens. */
+      .dialog.sbl-dialog-fit {
+        max-width: 98vw;
+      }
       #resumeFindResults {
         max-height: 180px;
         overflow-y: auto;
@@ -56,8 +64,8 @@
         </video>
         <img id="sblsplashimg" src="/img/sbl-splash.jpg" style="display: none;">
       </div>
-      <!-- SBL (app-index-v45, v3.1.12, Dec 12 2026): the lightning
-           flash overlay. main-v29 fires it at the exact moment
+      <!-- SBL (app-index-v58, v3.4.1, Dec 13 2026): the lightning
+           flash overlay. main-v42 fires it at the exact moment
            the thunder cracks in sbl-thunder.wav (Dennis's sync
            rule), so the strike is seen when it is heard. -->
       <div id="sblboltflash" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #ffffff; opacity: 0; pointer-events: none; z-index: 10;"></div>
@@ -67,8 +75,8 @@
     <div class="window bd-black" style="height: 100vh; overflow-y: hidden;">
       <div id="windowtitlebar" class="window-caption bg-black bd-black" style="-webkit-app-region: drag; height: 42px; padding-left: 3px;">
         <!-- <span class="icon mif-cog"></span> -->
-        <span><img src="/img/electron-logo.svg" height="38" title="Struck By Lightning build v3.1.12 - based on OpenBuilds CONTROL v1.0.390" /></span>
-        <span class="title" id="windowtitle" style="padding-left: 10px;">Struck By Lightning v3.1.12</span>
+        <span><img src="/img/electron-logo.svg" height="38" title="SBL Mission Control build v3.5.4" /></span>
+        <span class="title" id="windowtitle" style="padding-left: 10px;">SBL Mission Control v3.5.4</span>
 
         <div class="buttons" style="-webkit-app-region: no-drag">
           <span title="Minimize" class="btn-custom" onclick="socket.emit('minimize')"><i class="fas fa-window-minimize"></i></span>
@@ -78,7 +86,7 @@
         </div>
       </div>
       <div class="window-content" style="height: 100%; overflow: hidden  !important;">
-        <!-- SBL (app-index-v45, v3.1.12, Dec 12 2026): the startup
+        <!-- SBL (app-index-v58, v3.4.1, Dec 13 2026): the startup
              alarm lock banner. websocket.js (sblLockRender) shows
              it on EVERY connect -- locked and blinking until
              Dennis clicks Unlock & Home ($X, then $H on its own);
@@ -602,10 +610,64 @@
                   <span class="caption">Feedback</span>
                 </button>
 
+                <!-- SBL v3.5.3 (Dec 13 2026): Help gets its
+                     own button (Dennis, ~16:35-16:37 EST:
+                     Help "needs to be very thorough",
+                     searchable, and dialog-by-dialog, in
+                     words a 12-year-old could follow) -- a
+                     big labeled Help button on the ribbon
+                     beside Feedback, opening sblHelpOpen()
+                     in main.js. F1 stays on the
+                     Troubleshooting tab, as it always has. -->
+                <button class="ribbon-button" onclick="sblHelpOpen();">
+                  <span class="icon">
+                    <i class="fas fa-question-circle"></i>
+                  </span>
+                  <span class="caption">Help</span>
+                </button>
+
+                <!-- v3.5.0 (Dec 13 2026): the in-program updater.
+                     "Check for Updates" asks the server to look on
+                     Dennis's git for a newer release (the OBS-style
+                     updater window opens and shows the download);
+                     the green "Update Ready" badge stays hidden
+                     until a downloaded update is ready to install
+                     (main-v36 shows it on the server's sblUpdState
+                     broadcast) and reopens the updater window. -->
+                <button class="ribbon-button" onclick="socket.emit('sblUpdCheck', true);">
+                  <span class="icon">
+                    <i class="fas fa-cloud-download-alt"></i>
+                  </span>
+                  <span class="caption">Check for<br>Updates</span>
+                </button>
+
+                <button class="ribbon-button" id="sblUpdReadyBtn" style="display:none;" onclick="socket.emit('sblUpdOpen', true);">
+                  <span class="icon">
+                    <i class="fas fa-arrow-circle-up" style="color:#2ecc71;"></i>
+                  </span>
+                  <span class="caption">Update<br>Ready</span>
+                </button>
+
                 <span class="title">Projects</span>
               </div>
 
               <div class="group">
+
+                <!-- SBL v3.5.2 (Dec 13 2026): the Dimension
+                     Wizard gets its own button (Dennis,
+                     ~16:47 EST: "The Dimension Wizard
+                     deserves its own spot on the toolbar
+                     with its own button") -- one click on
+                     the main ribbon, calling the same
+                     populateSurfaceToolForm() as the
+                     Wizards & Tools menu item below it.
+                     The menu route stays in place. -->
+                <button class="ribbon-button" onclick="populateSurfaceToolForm();">
+                  <span class="icon">
+                    <i class="fas fa-ruler"></i>
+                  </span>
+                  <span class="caption">Dimension<br>Wizard</span>
+                </button>
 
                 <div>
                   <button id="" class="ribbon-button dropdown-toggle">
@@ -618,6 +680,13 @@
                   </button>
                   <ul class="ribbon-dropdown grblmode" data-role="dropdown" data-duration="100">
                     <li onclick="populateSurfaceToolForm();"><a href="#"><i class="fas fa-exchange-alt"></i> Surfacing / Flattening Wizard</a></li>
+                    <!-- SBL v3.3.0 tools items BEGIN -->
+                    <li onclick="sblMachineOpen();"><a href="#"><i class="fas fa-cog"></i> This Is My Machine</a></li>
+                    <li onclick="sblToolSetupOpen();"><a href="#"><i class="fas fa-wrench"></i> Tool Setup</a></li>
+                    <!-- SBL v3.3.0 tools items END -->
+                    <!-- SBL v3.4.0 tool sheet item BEGIN -->
+                    <li onclick="sblToolSheetOpen();"><a href="#"><i class="fas fa-file-alt"></i> Tool Sheet</a></li>
+                    <!-- SBL v3.4.0 tool sheet item END -->
                     <li onclick="jogWidget();"><a href="#"><i class="fas fa-mobile-alt"></i> Mobile Jog Widget</a></li>
                     <li class="divider fg-gray"></li>
                     <li class="disabled grblCalibrationMenu" onclick="xstepscalibrate();"><a href="#"><i class="fas fa-arrows-alt-h fa-fw"></i> Calibrate X-Axes Steps/mm</a></li>
@@ -625,7 +694,7 @@
                     <li class="disabled grblCalibrationMenu" onclick="zstepscalibrate();"><a href="#"><i class="fas fas fa-sort-amount-down-alt fa-fw"></i> Calibrate Z-Axes Steps/mm</a></li>
                     <li class="disabled grblCalibrationMenu servo-active" onclick="servocalibrate();"><a href="#"><i class="fas fa-pen fa-fw"></i> Calibrate Servo Pen Up/Down</a></li>
                     <li class="divider fg-gray"></li>
-                    <li onclick="keyboardShortcutsEditor();"><a href="#"><i class="far fa-edit fa-fw"></i> Customize Keyboard Shortcuts</a></li>
+                    <li onclick="keyboardShortcutsEditor();"><a href="#"><i class="far fa-edit fa-fw"></i> Keyboard Shortcuts</a></li>
                     <li class="divider fg-gray"></li>
                     <li onclick="openFlashingTool();"><a href="#"><i class="fas fa-microchip fa-fw"></i> Firmware Flashing Tool</a></li>
                     <li onclick="populateFlashDrivePrepForm();"><a href="#"><i class="fas fa-upload fa-fw"></i> Prepare USB Flashdrive for Interface</a></li>
@@ -1912,7 +1981,7 @@
       </div>
       <!-- end job completion confirmation -->
 
-      <!-- SBL (app-index-v45, v3.1.12, Dec 12 2026): the Buy Me a
+      <!-- SBL (app-index-v58, v3.4.1, Dec 13 2026): the Buy Me a
            Coffee support dialog. Dennis's design (voice call,
            20:23 EST): the ribbon button opens THIS dialog -- it
            no longer goes straight to the website. His message
@@ -1929,7 +1998,7 @@
             <i class="fas fa-bolt" style="color: #ffd32a; text-shadow: 0 0 18px rgba(255, 211, 42, 0.9);"></i>
             <i class="fas fa-coffee" style="color: #f7b731; margin-left: 10px;"></i>
           </div>
-          <h3 style="margin: 14px 0 8px 0;">Enjoying SBL Control?</h3>
+          <h3 style="margin: 14px 0 8px 0;">Enjoying SBL Mission Control?</h3>
           <p style="font-size: 15px; line-height: 1.5; margin: 0 0 6px 0;">Hey — if you're enjoying this program and you like the features, maybe consider buying me a coffee.</p>
           <p style="font-size: 13px; opacity: 0.75; margin: 0;">Every coffee goes right back into keeping this little workshop humming. — Dennis</p>
         </div>

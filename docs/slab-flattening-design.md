@@ -2,6 +2,10 @@
 
 Dictated by Dennis, Dec 12, 2026 ~18:07 EST, while setting up to flatten Jsea's cupped-and-bowed crest blank. Captured verbatim in substance; the design continues as he dictates.
 
+## Purpose — flattening, dimensioning, and true thickness (Dennis, Dec 13, 2026 ~12:47 EST)
+
+The wizard's job is threefold, not just flattening: **flatten the slab, dimension it, and bring it to its proper thickness.** The point of the exercise: when Dennis then goes into **Aspire**, he works from **the honest and true measurements of the slab he is actually cutting** — its real footprint and its real finished thickness — not nominal lumber numbers. Today's (Dec 13, 2026) thorough test of the wizard is judged against all three: flat, true dimensions, and proper thickness end to end.
+
 ## Workflow
 
 1. **Set the cutting bit diameter.**
@@ -66,7 +70,7 @@ This REFINES the earlier standing rule ("Z is always re-zeroed first"): re-zeroi
 - **SHIPPED in v3.1.10** (deployed Dec 12, 2026, DEPLOY-V3110-OK, harness 569/569): the zero flow records the zero (localStorage 'surfSlabZero', { setAt }); the question screen is the wizard's first screen when a record exists; "No" skips the zero step with nothing sent to the machine and the capture screens announce the stored zero in use; "Yes" runs the fresh zero flow and refreshes the record. Decided there: "Clear all captured points" does NOT clear the zero record. The same build renamed the wizard's "Surface Direction" label to "Grain Direction" (Dennis, 20:33 EST, label only).
 
 ## Sequencing (Dennis, Dec 12, 2026 21:00 EST): deployment BEFORE videos
-"I don't want to get too ahead of myself. We need to get a working deployment before we start creating videos." The instructional-video work is PARKED until the current deployment (v3.1.12, and the program proven working in his hands) is done. Same call: the Drive video transcription/analysis was stopped at his order (21:00 EST) — the downloaded source videos stay in ~/workspace/drive-media-analysis/source/ (dec11_c.mp4 is a partial download from the stop; re-pull it if the video work ever resumes). Nothing video-related runs until he says so.
+"I don't want to get too ahead of myself. We need to get a working deployment before we start creating videos." The instructional-video work is PARKED until the current deployment (v3.1.12, and the program proven working in his hands) is done. Same call: the Drive video transcription/analysis was stopped at his order (21:00 EST) — the downloaded source videos stay in ~/workspace/drive-media-analysis/source/ (dec11_c.mp4 is a partial download from the stop; re-pull it if the video work ever resumes), and the Android "coming soon" line was pulled from the git publish. Nothing video-related runs until he says so.
 
 ## Instructional video (added Dec 12, 2026 ~18:19 EST)
 
