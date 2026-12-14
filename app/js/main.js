@@ -15,7 +15,7 @@ document.addEventListener("contextmenu", function(e) {
 // stock driver version (" v1.0.390 / connected to COM5"), wiping the
 // rebrand from the static HTML at runtime. The label is now a constant
 // that leads every composed title.
-var SBL_BUILD_LABEL = "SBL Mission Control v3.5.5";
+var SBL_BUILD_LABEL = "SBL Mission Control v3.5.6";
 
 // --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN --------------
 // Pure line counter for the loaded-file "Lines:" readout, which is now
@@ -2322,8 +2322,7 @@ var SBL_HELP_ENTRIES = [
       ["Feedrate", "How fast the cutter travels through the wood. The Tool Setup row below can set this for you."],
       ["Spindle RPM", "How fast the spindle turns. On a router this is the speed your dial setting gives. The Tool Setup row below can work it out for you."],
       ["Tool Setup (Use my tool setup)", "Pick your bit and your wood, press Use my tool setup, and the program fills in Feedrate and Spindle RPM from your Tool Setup - numbers worked out for your machine, your bit and that wood."],
-      ["Width (X-Axis)", "The size of the area to flatten, left to right."],
-      ["Length (Y-Axis)", "The size of the area to flatten, front to back."],
+      ["The slab's size", "There is no Width or Length to type in on this screen: the six points you capture on the slab itself measure its size for you, corner to corner, with the bit's width taken out. Every pass is planned from those measurements."],
       ["Grain Direction", "Which way the wood grain runs. The wizard plans its passes around it."],
       ["Cut Depth per Pass", "How deep each pass may cut. Shallow passes are easier on the bit and the machine."],
       ["Final Cut Depth", "The total depth the job should reach by the last pass."],
@@ -2341,7 +2340,7 @@ var SBL_HELP_ENTRIES = [
       ["Which side", "Side 1 - flatten first face, or Side 2 - flipped, finish to height. Side 2 asks for the Finished height: how thick the slab should be when it is done."],
       ["Slab Flattening - capture the six heights", "Opens the measuring screens: the loop walk around the slab. Help page: The loop walk."],
       ["Build the job", "Makes the flattening job from everything measured so far and loads it, ready to run."],
-      ["Flat - build the job", "Skips measuring: a plain surfacing pass over the Width and Length from the first screen."],
+      ["Flat - build the job", "A plain surfacing pass over the slab the six captured points measure. It needs the points captured first - they are what sets the size now."],
       ["Close", "Closes this screen, and stops any jog travel still running."]
     ], keys: "second screen; the slab; zero; wasteboard; which side" },
   { id: "loop-walk", group: "The Dimension Wizard - measuring and flattening a slab", title: "The loop walk - measuring the slab in one trip", screen: "Slab Flattening - Capture The Six Heights (the walk)",

@@ -1,3 +1,5 @@
+// surfacing-v42.js - SBL Mission Control v3.5.6 (Dec 13 2026).
+// v3.5.6: THE TWO RULED VIDEO ITEMS (2026-12-13_17-37-50, ruled ~18:53-18:54 EST). (a) Capture-screen placement: the corner set boxes now sit AT their corners of the drawing and track the dialog on resize -- the overlay wrapper is locked to the drawing's own box (max-width:680px, centred) instead of spanning the dialog, every anchor is recomputed from the drawing geometry, the back Y boxes hang above the back edge so they can never cover the back X labels (the Y2 overlap), and the Z entry rides 24 units clear of the active circle (never over Z1). (b) The Width / Length boxes are REMOVED from the first screen: the six captured points determine the size -- the layout is a pure schematic grid, corner targets derive from captured state only, a height Set with no target lands at the machine's live position, and the flat/cup extents derive from the captured points' datum frame (no captured set, no size: the build refuses and says why). The slab generator and all cutting math are byte-untouched.
 // surfacing-v41.js - SBL Mission Control v3.5.5 (Dec 13 2026).
 // v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Plus the video fixes (session video 2026-12-13_17-37-50): the two diagram builders' no-layout fallback now mirrors the end-B flip, so Z4/Z6 never draw swapped when Width/Length are blank; the circle-Z button and its message say Set (was Add); the review grid's columns name each point's own readings (X1 - Y1 - Z1). Corner spec and all cutting math are untouched.
 var surfacingWizardTemplate = `
@@ -52,19 +54,17 @@ var surfacingWizardTemplate = `
               <div id="surfLibAnswer" style="margin-top:4px;"></div>
             </div>
           </div>
-          <div class="row mb-2">
-            <label class="cell-sm-6">Width (<span class="surf-len-unit">mm</span>)<br> <small class="dark">X-Axis</small></label>
-            <div class="cell-sm-6">
-              <input id="surfaceX" type="number" data-role="input" data-clear-button="false" value="200" data-editable="true">
-            </div>
-          </div>
-
-          <div class="row mb-2 border-bottom bd-gray">
-            <label class="cell-sm-6">Length (<span class="surf-len-unit">mm</span>)<br> <small class="dark">Y-Axis</small></label>
-            <div class="cell-sm-6">
-              <input id="surfaceY" type="number" data-role="input" data-clear-button="false" value="300" data-editable="true">
-            </div>
-          </div>
+          <!-- SBL (v3.5.6, Dec 13 2026): the Width and
+               Length boxes are REMOVED -- Dennis's ruling on
+               the 17-37-50 video ("that'll determine our
+               width and length... So that's going to be
+               removed"): the six captured points measure
+               the slab, and every size in this wizard now
+               derives from them. There is deliberately NO
+               hidden holder for the old fields: a size
+               nobody measured must never size a cut. The
+               saved-state plumbing tolerates their absence
+               (its writers skip missing values). -->
 
           <div class="row mb-2 pb-2 border-bottom bd-gray">
            <label class="cell-sm-6">Grain Direction</label>
@@ -588,7 +588,7 @@ function surfStage2KindHtml() {
     (side == "2" ? "<br>Finished height: <input id='surfStage2CupFinish' type='number' style='width:110px;' value='" + $('#surfaceSlabFinish').val() + "' oninput='surfStage2CupFinishTyped()'> " + (surfCurrentUnits == "in" ? "in" : "mm") : "") +
     "<br><button class='button primary' onclick='surfStage2Pick(\"slab\")'>Slab Flattening - capture the six heights</button> " +
     "<button class='button' onclick='surfStage2Build()'>Build the job</button></p>" +
-    "<p><b>Flat</b> - a plain surfacing pass over the Width x Length from the first screen.<br>" +
+    "<p><b>Flat</b> - a plain surfacing pass over the slab the six captured points measure - their size, corner to corner. Capture the points first (Slab Flattening above); with no points captured there is no size to build over.<br>" +
     "<button class='button success' onclick='surfStage2Pick(\"flat\")'>Flat - build the job</button></p>";
   return h;
 }
@@ -754,6 +754,34 @@ function createSurfaceGcode() {
     data.surfaceY = parseFloat(data.surfaceY) * 25.4;
     data.surfaceDepth = data.surfaceDepth * 25.4;
     data.surfaceFinalDepth = data.surfaceFinalDepth * 25.4;
+  }
+
+  // SBL (v3.5.6, Dec 13 2026): THE SIZE COMES FROM THE
+  // POINTS -- the Width / Length boxes are gone (Dennis's
+  // ruling on the 17-37-50 video), so when a full set of
+  // six points is captured, the flat and cup passes below
+  // take their extents from the captured slab itself: the
+  // datum frame of the true (half-cutter compensated)
+  // points -- the same measured size the review plan
+  // reports. With no captured set and no size to read, a
+  // flat/cup build refuses and says why, in the open: a
+  // pass is never sized by a number nobody measured. The
+  // slab path (next block) never used the form sizes and
+  // is untouched.
+  if (surfSlabPoints && surfSlabPoints.length == 6) {
+    var tpSize = surfSlabTruePoints(surfSlabPoints, parseFloat(data.surfaceDiameter));
+    var frSize = (tpSize && tpSize.length == 6) ? surfSlabDatumFrame(tpSize) : null;
+    if (frSize) {
+      data.surfaceX = frSize.measW;
+      data.surfaceY = frSize.measL;
+    }
+  }
+  if (data.surfaceCupMode != "slab") {
+    var sxSize = parseFloat(data.surfaceX), sySize = parseFloat(data.surfaceY);
+    if (!isFinite(sxSize) || !isFinite(sySize) || sxSize <= 0 || sySize <= 0) {
+      printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>No size to build over: the Width / Length boxes are gone - capture the six points first (Slab Flattening on the kind screen). Their measurements are the size now.</span>");
+      return;
+    }
   }
 
   console.log(data);
@@ -1495,7 +1523,7 @@ function surfMeasureBuildPoints() {
     sy = sy * 25.4;
   }
   if (!isFinite(dia) || !isFinite(sx) || !isFinite(sy) || dia <= 0 || sx <= 0 || sy <= 0) {
-    printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Cup Setup needs the bit diameter and the slab Width / Length filled in first.</span>");
+    printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Cup Setup needs the bit diameter filled in, and the slab measured first - the six captured points are its size now.</span>");
     return false;
   }
   var dirX = $("#surfaceDirection").val() === "X";
@@ -2591,56 +2619,67 @@ function surfSlabPushPoint(pt) {
 }
 
 function surfSlabLayoutPoint(i) {
-  // SBL (v3.1.14): the layout position of capture point
-  // i (0-based) -- where its circle sits on the diagram's
-  // grid over the entered Width x Length, inset by the
-  // bit radius exactly as Cup Setup's measuring grid is
-  // (surfMeasureBuildPoints): the two ends run along the
-  // grain axis, Top / Middle / Bottom across it.
-  // Millimetres, or null when the form cannot say.
-  var dia = parseFloat($("#surfaceDiameter").val());
-  var sx = parseFloat($("#surfaceX").val());
-  var sy = parseFloat($("#surfaceY").val());
-  if (surfCurrentUnits == "in") {
-    dia = dia * 25.4;
-    sx = sx * 25.4;
-    sy = sy * 25.4;
-  }
-  if (!isFinite(dia) || !isFinite(sx) || !isFinite(sy)) {
-    return null;
-  }
-  var dirX = $("#surfaceDirection").val() === "X";
-  var prim = dirX ? sx : sy;
-  var sec = dirX ? sy : sx;
-  var p = dia / 2 + (i < 3 ? 0 : 1) * (prim - dia);
-  // SBL (v3.5.0, Dec 13 2026): end B runs BACK to FRONT --
-  // Dennis's loop order (corner 3, back-right, is point 4;
-  // corner 4, front-right, is point 6), so the second
-  // end's across-fraction runs 1 -> 0.5 -> 0 where the
-  // first end's runs 0 -> 0.5 -> 1. The six physical spots
-  // are the same set; points 4 and 6 trade places in the
-  // numbering, exactly as the locked spec records.
-  var secFrac = [0, 0.5, 1][i % 3];
-  if (i >= 3) { secFrac = 1 - secFrac; }
-  var s = dia / 2 + secFrac * (sec - dia);
-  return { x: dirX ? p : s, y: dirX ? s : p };
+  // SBL (v3.5.6, Dec 13 2026): THE LAYOUT IS A SCHEMATIC
+  // GRID, nothing more. It used to place the points over
+  // the entered Width x Length, inset by the bit radius;
+  // Dennis's ruling on the 17-37-50 video removed those
+  // boxes ("that'll determine our width and length" --
+  // the six captured points), so the layout now returns
+  // the point's place on the fixed grid as plain 0..1
+  // fractions in machine space -- the two ends run along
+  // the grain axis, Top / Middle / Bottom across it, and
+  // end B runs BACK to FRONT (the v3.5.0 loop order:
+  // corner 3, back-right, is point 4; corner 4, front-
+  // right, is point 6). These are exactly the fractions
+  // the diagram fallbacks and surfSlabCornerOf always
+  // used when no layout could be read. The diagrams
+  // normalize the fractions onto the drawing and the
+  // corner mapping reads them; no target, pass or cut is
+  // ever sized from them -- real positions come from
+  // captured points and corner readings only
+  // (surfSlabCornerTarget).
+  var dirX = true;
+  try { dirX = $("#surfaceDirection").val() === "X"; } catch (eDir2) {}
+  var prim = i < 3 ? 0 : 1;
+  var sec = (i % 3) * 0.5;
+  if (i >= 3) { sec = 1 - sec; }
+  return dirX ? { x: prim, y: sec } : { x: sec, y: prim };
 }
 
 function surfSlabCornerTarget(ci) {
-  // SBL (v3.1.17, item 1): the corner's current target --
-  // its layout position (surfSlabLayoutPoint) with any
-  // hand-typed corner-box edit laid over it. This is the
-  // position the capture diagram prefills an uncaptured
-  // corner's boxes from, and the position the circle-side
-  // Z entry captures that corner at.
-  var lp = surfSlabLayoutPoint(ci);
-  if (!lp) { return null; }
-  var ov = surfSlabCornerEdits[ci];
-  if (ov) {
-    if (isFinite(ov.x)) { lp.x = ov.x; }
-    if (isFinite(ov.y)) { lp.y = ov.y; }
+  // SBL (v3.5.6, Dec 13 2026): the corner's current
+  // target, derived from CAPTURED STATE only -- the
+  // Width / Length boxes are gone, so there is no
+  // nominal grid to fall back to, and inventing one
+  // would size cuts from numbers nobody measured. A
+  // captured corner's target is its captured point,
+  // with any hand-typed corner-box edit laid over it.
+  // An uncaptured corner has a target only when BOTH
+  // of its readings were set by hand -- one reading is
+  // not a position. Anything else returns null: the
+  // capture diagram shows "-" in that corner's boxes,
+  // and a height Set for it lands where the cutter
+  // actually is (surfSlabLiveXY) -- the operator is
+  // standing at the point to make the set. This is the
+  // position the capture diagram prefills an
+  // uncaptured corner's boxes from, and the position
+  // the circle-side Z entry captures that corner at.
+  var edits = (typeof surfSlabCornerEdits != "undefined") ? surfSlabCornerEdits : null;
+  if (ci < surfSlabPoints.length) {
+    var pt = surfSlabPoints[ci];
+    var out = { x: pt.x, y: pt.y };
+    var ovC = edits ? edits[ci] : null;
+    if (ovC) {
+      if (isFinite(ovC.x)) { out.x = ovC.x; }
+      if (isFinite(ovC.y)) { out.y = ovC.y; }
+    }
+    return out;
   }
-  return lp;
+  var ov = edits ? edits[ci] : null;
+  if (ov && isFinite(ov.x) && isFinite(ov.y)) {
+    return { x: ov.x, y: ov.y };
+  }
+  return null;
 }
 
 function surfSlabCornerOf(ci) {
@@ -2694,7 +2733,11 @@ function surfSlabPointTarget(i) {
     var ta = surfSlabCornerTarget(endCorners[0]);
     var tb = surfSlabCornerTarget(endCorners[1]);
     if (ta && tb) { return { x: (ta.x + tb.x) / 2, y: (ta.y + tb.y) / 2 }; }
-    return surfSlabLayoutPoint(i);
+    // SBL (v3.5.6): no layout fallback any more -- with
+    // an end's corners not yet known, the middle has no
+    // derived place; a Set for it lands at the live
+    // position instead (surfSlabLiveXY).
+    return null;
   }
   return surfSlabCornerTarget(i);
 }
@@ -2757,7 +2800,15 @@ function surfSlabEditCorner(ci, axis) {
   surfSlabCornerEdits[ci][axis] = mm;
   surfSlabRender();
   var tp = surfSlabCornerTarget(ci);
-  surfSlabMsg("Corner " + label + " set by hand - point " + (ci + 1) + " will be captured at X " + surfSlabFmt(tp.x) + ", Y " + surfSlabFmt(tp.y) + " " + surfSlabUnitWord() + ". Jog there (or type its height in the little Z box beside its circle) when its turn comes.");
+  if (tp) {
+    surfSlabMsg("Corner " + label + " set by hand - point " + (ci + 1) + " will be captured at X " + surfSlabFmt(tp.x) + ", Y " + surfSlabFmt(tp.y) + " " + surfSlabUnitWord() + ". Jog there (or type its height in the little Z box beside its circle) when its turn comes.");
+  } else {
+    // SBL (v3.5.6): one reading is not a position -- the
+    // corner has no target until its other reading is in
+    // too (v3.5.5 laid the typed value over the form's
+    // Width / Length grid; those boxes are gone).
+    surfSlabMsg("Corner " + label + " set by hand - point " + (ci + 1) + " still needs its other reading before it has a target of its own. Set that too, or jog to the point when its turn comes and its height Set will take the machine's live position.");
+  }
 }
 
 
@@ -2830,6 +2881,22 @@ function surfSlabLoopRefit() {
   }
   if (changed) { surfSlabSavePoints(); surfSlabSummaryUpdate(); }
 }
+function surfSlabLiveXY() {
+  // SBL (v3.5.6, Dec 13 2026): the machine's live X/Y,
+  // or null when there is no reading to take. A height
+  // Set whose point has no target yet lands HERE: the
+  // operator jogged to the point to touch its top, so
+  // the live position is the point's position, read
+  // exactly as a capture reads it. (Typed entry does
+  // NOT use this -- a typed height is not a claim about
+  // where the cutter is standing.)
+  try {
+    var st = (typeof surfStatus == "function") ? surfStatus() : null;
+    var w = (st && st.machine && st.machine.position) ? st.machine.position.work : null;
+    if (w && isFinite(w.x) && isFinite(w.y)) { return { x: w.x, y: w.y }; }
+  } catch (eLive) {}
+  return null;
+}
 function surfSlabLoopLandZ(pi, zMm) {
   // A Z set in the walk: the point lands at its target
   // (its corner's target, or its end's middle) with the
@@ -2838,6 +2905,7 @@ function surfSlabLoopLandZ(pi, zMm) {
   // or Back + Set again) is updated in place -- the walk
   // never makes a seventh point.
   var t = surfSlabLoopPointTarget(pi);
+  if (!t) { t = surfSlabLiveXY(); }
   if (!t) { return false; }
   if (pi < surfSlabPoints.length) {
     surfSlabPoints[pi] = { x: t.x, y: t.y, z: zMm };
@@ -3080,7 +3148,7 @@ function surfSlabAddCircleZ() {
   }
   var lp = surfSlabPointTarget(surfSlabPoints.length);
   if (!lp) {
-    surfSlabMsg("The circle entry needs the bit diameter and the slab Width / Length from the first screen filled in.");
+    surfSlabMsg("That point has no place to land yet - set its corner's X and Y readings first (the corner boxes around the outline, or the walk), then type its height here.");
     return;
   }
   var pt = { x: lp.x, y: lp.y, z: surfSlabToMm(z) };
@@ -3727,7 +3795,7 @@ function surfSlabSvgPoints() {
     " Q" + qPt(FL, FR, bow * 2)[0] + "," + qPt(FL, FR, bow * 2)[1] + " " + FR[0] + "," + FR[1] +
     " L" + BR[0] + "," + BR[1] +
     " Q" + qPt(BL, BR, bow * 2)[0] + "," + qPt(BL, BR, bow * 2)[1] + " " + BL[0] + "," + BL[1] + " Z";
-  var s = "<svg viewBox='0 0 500 300' style='width:100%; max-width:680px; background:#ffffff; border-radius:4px;' xmlns='http://www.w3.org/2000/svg'>" +
+  var s = "<svg viewBox='0 0 500 300' style='display:block; width:100%; max-width:680px; background:#ffffff; border-radius:4px;' xmlns='http://www.w3.org/2000/svg'>" +
     "<polygon points='" + FR[0] + "," + FR[1] + " " + BR[0] + "," + BR[1] + " " + BR[0] + "," + (BR[1] + TH) + " " + FR[0] + "," + (FR[1] + TH) + "' fill='#c9a35f' stroke='#7a5518'/>" +
     "<polygon points='" + FL[0] + "," + FL[1] + " " + FR[0] + "," + FR[1] + " " + FR[0] + "," + (FR[1] + TH) + " " + FL[0] + "," + (FL[1] + TH) + "' fill='#dcb877' stroke='#7a5518'/>" +
     "<path d='" + topPath + "' fill='#f0cd8d' stroke='#7a5518'/>";
@@ -3779,15 +3847,30 @@ function surfSlabSvgPoints() {
       "<text x='" + (pos[i][0] - 8) + "' y='" + (pos[i][1] + 4) + "' font-family='sans-serif' font-size='11' fill='#ffffff'>" + "Z" + (i + 1) + "</text>";
   }
   s += "</svg>";
-  // The corner boxes: HTML over the picture, at fixed
-  // places beside their corners of the drawing -- the X
-  // boxes outside the left and right edges, the Y boxes
-  // above the back corners and below the front ones.
+  // The corner boxes: HTML over the picture, ANCHORED
+  // TO THEIR CORNERS of the drawing (v3.5.6 -- the
+  // 17-37-50 video: the boxes floated split from their
+  // corners, the Y2 box covered the "X2 set:" label,
+  // and a resize scattered them, because the % anchors
+  // were read against a wrapper wider than the 680px
+  // drawing; the wrapper is now locked to the drawing's
+  // own box, below). Geometry (viewBox 500x300): FL
+  // (96,196), BL (144,108), BR (404,108), FR (356,196).
+  // Each X box sits just OUTSIDE its corner's edge,
+  // vertically centred on the corner; each Y box is
+  // centred on its corner's x -- the front pair hangs
+  // below the front face, and the back pair hangs from
+  // a BOTTOM-edge anchor at 29.3% (88 units: above the
+  // back edge, its whole box clear of the back X boxes'
+  // band at 36.0% +/- half a box), so no box can ever
+  // cover another box's label. Because every anchor is
+  // a % of the drawing's box, resizing the dialog moves
+  // every box with its corner.
   var boxPos = {
-    1: { x: "left:17.6%; top:65.3%; transform:translate(-100%,-50%);", y: "left:19.2%; top:74.0%; transform:translateX(-50%);" },
-    2: { x: "left:27.2%; top:36.0%; transform:translate(-100%,-50%);", y: "left:28.8%; top:22.0%; transform:translateX(-50%);" },
-    3: { x: "left:82.4%; top:36.0%; transform:translateY(-50%);", y: "left:80.8%; top:22.0%; transform:translateX(-50%);" },
-    4: { x: "left:72.8%; top:65.3%; transform:translateY(-50%);", y: "left:71.2%; top:74.0%; transform:translateX(-50%);" }
+    1: { x: "left:17.2%; top:65.3%; transform:translate(-100%,-50%);", y: "left:19.2%; top:74.0%; transform:translateX(-50%);" },
+    2: { x: "left:26.8%; top:36.0%; transform:translate(-100%,-50%);", y: "left:28.8%; top:29.3%; transform:translate(-50%,-100%);" },
+    3: { x: "left:82.8%; top:36.0%; transform:translateY(-50%);", y: "left:80.8%; top:29.3%; transform:translate(-50%,-100%);" },
+    4: { x: "left:73.2%; top:65.3%; transform:translateY(-50%);", y: "left:71.2%; top:74.0%; transform:translateX(-50%);" }
   };
   var boxes = "";
   var truePtsSvg = surfSlabPoints.length >= 6 ? surfSlabTruePoints(surfSlabPoints, surfSlabFormDiaMm()) : null;
@@ -3810,23 +3893,27 @@ function surfSlabSvgPoints() {
   var capHtml = "<p style='font-size:13px; color:#222222; text-align:center; margin:4px 0 0 0;'>Six capture points: the corners + the middle of each end</p>" +
     "<p style='font-size:13px; color:#222222; text-align:center; margin:2px 0 0 0;'>Corner X/Y set positions (" + surfSlabUnitWord() + ") in the boxes around the outline - type over one to fix it</p>";
   if (surfSlabPoints.length >= 6) {
-    return "<div style='position:relative;'>" + s + boxes + "</div>" + capHtml;
+    return "<div style='position:relative; width:100%; max-width:680px; margin:0 auto;'>" + s + boxes + "</div>" + capHtml;
   }
   // The circle-side Z box rides beside the ACTIVE point's
   // red circle and moves with it, 1 -> 6.
   var ai = surfSlabPoints.length;
   var topPct = (pos[ai][1] / 300 * 100).toFixed(1);
+  // SBL (v3.5.6): the Z entry rides 24 viewBox units
+  // clear of the active circle (radius 13) -- in the
+  // 17-37-50 video it sat ON the slab's left edge, half
+  // covering the red Z1 marker.
   var sideCss = ai < 3
-    ? "left:" + ((pos[ai][0] + 18) / 500 * 100).toFixed(1) + "%; transform:translateY(-50%);"
-    : "left:" + ((pos[ai][0] - 18) / 500 * 100).toFixed(1) + "%; transform:translate(-100%,-50%);";
+    ? "left:" + ((pos[ai][0] + 24) / 500 * 100).toFixed(1) + "%; transform:translateY(-50%);"
+    : "left:" + ((pos[ai][0] - 24) / 500 * 100).toFixed(1) + "%; transform:translate(-100%,-50%);";
   var box = "<div style='position:absolute; top:" + topPct + "%; " + sideCss + " background:#ffffff; border:1px solid #8a8a8a; border-radius:4px; padding:3px 6px; font-size:13px; color:#222222; white-space:nowrap; box-shadow:0 1px 4px rgba(0,0,0,0.25);'>Z <input id='surfSlabCircleZ' type='number' style='width:64px;'> " + surfSlabUnitWord() + " <button class='button primary small' onclick='surfSlabAddCircleZ()'>Set</button></div>";
   if (loopStep >= 1 && loopStep <= 14) {
     // While the loop walk runs, the circle-side Z entry
     // stays CLOSED -- the walk owns the screen; the Z box
     // returns when the walk stops or completes.
-    return "<div style='position:relative;'>" + s + boxes + "</div>" + capHtml;
+    return "<div style='position:relative; width:100%; max-width:680px; margin:0 auto;'>" + s + boxes + "</div>" + capHtml;
   }
-  return "<div style='position:relative;'>" + s + boxes + box + "</div>" + capHtml;
+  return "<div style='position:relative; width:100%; max-width:680px; margin:0 auto;'>" + s + boxes + box + "</div>" + capHtml;
 }
 
 function surfSlabSvgQuad() {
