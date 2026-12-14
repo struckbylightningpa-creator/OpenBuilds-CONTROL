@@ -15,7 +15,7 @@ document.addEventListener("contextmenu", function(e) {
 // stock driver version (" v1.0.390 / connected to COM5"), wiping the
 // rebrand from the static HTML at runtime. The label is now a constant
 // that leads every composed title.
-var SBL_BUILD_LABEL = "SBL Mission Control v3.5.6";
+var SBL_BUILD_LABEL = "SBL Mission Control v3.5.9";
 
 // --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN --------------
 // Pure line counter for the loaded-file "Lines:" readout, which is now
@@ -2376,7 +2376,9 @@ var SBL_HELP_ENTRIES = [
       ["The plan", "Under the drawing, the wizard spells out the passes it will make from your six heights - how deep, and where. On a cupped profile it explains the un-cupping passes instead."],
       ["Is this the same slab?", "If all six heights are on record from an earlier measuring session, the wizard asks this before using them. Same slab: they stand, and you go straight to the review. Different slab: the old heights are cleared and you measure fresh."],
       ["Clear all captured points", "Throws away the points measured so far, so you can start the measuring over. The clear is saved, like every change."],
-      ["Your points are saved as you go", "Every point is written down the moment it lands. Close the wizard, close the program - the points are still there when you come back, and measuring picks up at the first missing point."]
+      ["Your points are saved as you go", "Every point is written down the moment it lands. Close the wizard, close the program - the points are still there when you come back, and measuring picks up at the first missing point."],
+      ["Probing a reading", "With foil tape on the slab's edge and the probe clip on the bit, each reading's Probe button lets the machine make the last of the approach itself and take the reading off the electrical touch. The spindle stays OFF for every probe. The first probe of a session needs the touch test first: the program has to see the bit touch the foil once, so it knows the circuit works, before it trusts a probe."],
+      ["Squaring the job, and final dimensions", "If the slab sits skewed on the machine, the wizard squares the job frame to a true rectangle: corner 1 stays the anchor, the front edge is the reference line, and the flattening passes run parallel to that edge, so the finished piece comes out with right angles at its corners. The squaring is worked out from the captured corners with the standard trig -- sine, coziness and tangent. On the review you can also type the FINAL dimensions -- width, depth and finished thickness: the job finishes the piece at exactly those numbers, and a size the measured slab cannot give is refused out loud. When the squared frame cannot seat the size asked for -- a blank with an acute corner at corner 1 is the common case -- the wizard works out the largest true rectangle the blank does give and offers it instead: the max rectangular piece you can get from this blank. Take the offer and the job runs at that size, with the rectangle corner 1 as the new true 0,0."]
     ], keys: "capture; six heights; slab profile; cupped; same slab" },
   { id: "two-sided", group: "The Dimension Wizard - measuring and flattening a slab", title: "Flattening both sides - Side 1, flip, Side 2", screen: "Side 1 - Flatten First Face / Side 1 - Then Flip / Side 2 - Final Thickness",
     intro: "A cupped or rough slab is a two-sided job. One side is flattened first, then the slab is flipped, and the second side is flattened against the true face the first side made.",

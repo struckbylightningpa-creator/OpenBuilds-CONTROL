@@ -1,3 +1,55 @@
+// surfacing-v45.js - SBL Mission Control v3.5.9 (Dec 14 2026).
+// SBL (v3.5.9): the Dimension Wizard's MAX-RECTANGLE
+// COUNTER-OFFER (Dennis's rulings, Dec 14 2026
+// ~03:29-03:38 EST). When the squared frame cannot
+// seat the size asked for -- a blank whose corner 1
+// runs acute (the 82-degree sketch) refuses every
+// anchored ask -- the wizard no longer refuses bare:
+// it computes the LARGEST true rectangle the
+// measured quadrilateral gives in the squared frame
+// (surfSlabMaxRect, fully general over arbitrary
+// measured quads, corner 1 the focal point of the
+// sizing) and offers it in the wizard's refusal
+// voice: the max rectangular piece you can get from
+// this blank is X by Y. Taking the offer runs the
+// job at that size with the rectangle's own corner 1
+// as the new true 0,0, re-anchored and stored
+// through the existing 0,0 chain. Plain flattening,
+// every ask that fits anchored, manual Set and the
+// Probe behavior are unchanged -- the jobs are
+// byte-identical to v3.5.8 (harness section BW).
+// surfacing-v44.js - SBL Mission Control v3.5.8 (Dec 14 2026).
+// SBL (v3.5.8): the Dimension Wizard's AUTO-SQUARING
+// plus the FINAL DIMENSIONS (Dennis's rulings, Dec 14
+// 2026 ~03:09-03:10 EST). (1) Squaring: when the
+// captured corners show the slab skewed, the
+// dimension-to frame is squared to a TRUE RECTANGLE
+// -- corner 1 stays the anchor, the front edge
+// (corner 1 -> corner 4) is the reference line, the
+// side axis is that edge's own perpendicular, so
+// opposite sides come out parallel and every corner
+// a right angle; width and length reported are the
+// rectangle's side lengths, and the fit is still
+// judged against the real measured quad -- a
+// rectangle that pokes off the wood refuses, with
+// the counter-offer, exactly as before. (2) The
+// raster: when the front edge does not run along the
+// machine's X, the slab job is generated in the
+// front edge's own frame and every emitted
+// coordinate rotated back into machine space, so
+// the passes run parallel to the front edge; Z
+// handling is untouched. (3) Final dimensions: the
+// review's dimension-to row takes a finished
+// thickness beside the width and depth -- Side 1
+// planes to exactly that thickness, and a thickness
+// above the slab's lowest measured point refuses
+// out loud and builds nothing. A slab already square
+// and axis-aligned takes every path exactly as
+// v3.5.7 did -- the jobs are byte-identical (harness
+// section BV). Manual Set and the v3.5.7 Probe
+// behavior are unchanged.
+// surfacing-v43.js - SBL Mission Control v3.5.7 (Dec 14 2026).
+// v3.5.7: PROBE-DRIVEN CAPTURE (Dennis's idea, dictated Dec 14 2026 ~02:04-02:05 EST; build-ahead approved ~02:05 EST, staged only). Foil tape on the slab's edges + the probe clip on the bit turns every capture point into an electrical touch: each of the fourteen readings in the per-box panel gains a Probe button beside its Set -- jog near the point, press Probe, and the machine makes the final approach itself (a bounded G38.2, 10 mm at 25 mm/min, in the reading's own direction off the locked corner map) and the reading lands from GRBL's own [PRB:] report, converted into the work frame and written through the very stores a Set writes. Guards, all refusing out loud and capturing nothing: the touch test before a session's first probe (the program must SEE the pin trigger), an already-triggered pin, and a no-contact move; the panel states the spindle stays OFF. Manual Set, the corner map, the loop and all cutting math are byte-untouched.
 // surfacing-v42.js - SBL Mission Control v3.5.6 (Dec 13 2026).
 // v3.5.6: THE TWO RULED VIDEO ITEMS (2026-12-13_17-37-50, ruled ~18:53-18:54 EST). (a) Capture-screen placement: the corner set boxes now sit AT their corners of the drawing and track the dialog on resize -- the overlay wrapper is locked to the drawing's own box (max-width:680px, centred) instead of spanning the dialog, every anchor is recomputed from the drawing geometry, the back Y boxes hang above the back edge so they can never cover the back X labels (the Y2 overlap), and the Z entry rides 24 units clear of the active circle (never over Z1). (b) The Width / Length boxes are REMOVED from the first screen: the six captured points determine the size -- the layout is a pure schematic grid, corner targets derive from captured state only, a height Set with no target lands at the machine's live position, and the flat/cup extents derive from the captured points' datum frame (no captured set, no size: the build refuses and says why). The slab generator and all cutting math are byte-untouched.
 // surfacing-v41.js - SBL Mission Control v3.5.5 (Dec 13 2026).
@@ -112,6 +164,7 @@ var surfacingWizardTemplate = `
             <input type="hidden" id="surfaceSlabFinish" value="0">
             <input type="hidden" id="surfaceSlabTargetX" value="0">
             <input type="hidden" id="surfaceSlabTargetY" value="0">
+            <input type="hidden" id="surfaceSlabFinalDepth" value="0">
             <input type="hidden" id="surfaceSlabOriginX" value="0">
             <input type="hidden" id="surfaceSlabOriginY" value="0">
             <input type="hidden" id="surfaceCoolant" value="enabled">
@@ -143,7 +196,7 @@ var surfacingWizardTemplate = `
     </form>`
 
 var surfCurrentUnits = "mm";
-var surfLengthFields = ["#surfaceDiameter", "#surfaceX", "#surfaceY", "#surfaceDepth", "#surfaceFinalDepth", "#surfaceCupE1S1", "#surfaceCupE1M", "#surfaceCupE1S2", "#surfaceCupE2S1", "#surfaceCupE2M", "#surfaceCupE2S2", "#surfaceCupFinished", "#surfaceSlabFinish", "#surfaceSlabTargetX", "#surfaceSlabTargetY", "#surfaceSlabOriginX", "#surfaceSlabOriginY"];
+var surfLengthFields = ["#surfaceDiameter", "#surfaceX", "#surfaceY", "#surfaceDepth", "#surfaceFinalDepth", "#surfaceCupE1S1", "#surfaceCupE1M", "#surfaceCupE1S2", "#surfaceCupE2S1", "#surfaceCupE2M", "#surfaceCupE2S2", "#surfaceCupFinished", "#surfaceSlabFinish", "#surfaceSlabTargetX", "#surfaceSlabTargetY", "#surfaceSlabFinalDepth", "#surfaceSlabOriginX", "#surfaceSlabOriginY"];
 
 function surfFmt(v, dec) {
   var s = v.toFixed(dec);
@@ -277,6 +330,7 @@ function populateSurfaceToolForm() {
       surfaceSlabFinish: 0,
       surfaceSlabTargetX: 0,
       surfaceSlabTargetY: 0,
+      surfaceSlabFinalDepth: 0,
       surfaceSlabOriginX: 0,
       surfaceSlabOriginY: 0,
       surfaceSlabPoints: []
@@ -353,6 +407,7 @@ function populateSurfaceToolForm() {
   if (data.surfaceSlabFinish != undefined) { $("#surfaceSlabFinish").val(data.surfaceSlabFinish); }
   if (data.surfaceSlabTargetX != undefined) { $("#surfaceSlabTargetX").val(data.surfaceSlabTargetX); }
   if (data.surfaceSlabTargetY != undefined) { $("#surfaceSlabTargetY").val(data.surfaceSlabTargetY); }
+  if (data.surfaceSlabFinalDepth != undefined) { $("#surfaceSlabFinalDepth").val(data.surfaceSlabFinalDepth); }
   if (data.surfaceSlabOriginX != undefined) { $("#surfaceSlabOriginX").val(data.surfaceSlabOriginX); }
   if (data.surfaceSlabOriginY != undefined) { $("#surfaceSlabOriginY").val(data.surfaceSlabOriginY); }
   surfSlabPoints = (data.surfaceSlabPoints && data.surfaceSlabPoints.length) ? data.surfaceSlabPoints : [];
@@ -733,6 +788,7 @@ function createSurfaceGcode() {
     surfaceCupFinished: parseFloat($('#surfaceCupFinished').val()),
     surfaceSlabSide: $('#surfaceSlabSide').val(),
     surfaceSlabFinish: parseFloat($('#surfaceSlabFinish').val()),
+    surfaceSlabFinalDepth: parseFloat($('#surfaceSlabFinalDepth').val()),
     surfaceSlabPoints: surfSlabPoints
   };
 
@@ -748,6 +804,7 @@ function createSurfaceGcode() {
     data.surfaceCupE2S2 = data.surfaceCupE2S2 * 25.4;
     data.surfaceCupFinished = data.surfaceCupFinished * 25.4;
     data.surfaceSlabFinish = data.surfaceSlabFinish * 25.4;
+    data.surfaceSlabFinalDepth = data.surfaceSlabFinalDepth * 25.4;
     data.surfaceDiameter = parseFloat(data.surfaceDiameter) * 25.4;
     data.surfaceFeedrate = Math.round(parseFloat(data.surfaceFeedrate) * 25.4);
     data.surfaceX = parseFloat(data.surfaceX) * 25.4;
@@ -1427,6 +1484,7 @@ function surfFormSaveNow() {
     putNum("surfaceSlabFinish", parseFloat($('#surfaceSlabFinish').val()), false);
     putNum("surfaceSlabTargetX", parseFloat($('#surfaceSlabTargetX').val()), false);
     putNum("surfaceSlabTargetY", parseFloat($('#surfaceSlabTargetY').val()), false);
+    putNum("surfaceSlabFinalDepth", parseFloat($('#surfaceSlabFinalDepth').val()), false);
     putNum("surfaceSlabOriginX", parseFloat($('#surfaceSlabOriginX').val()), false);
     putNum("surfaceSlabOriginY", parseFloat($('#surfaceSlabOriginY').val()), false);
     data.surfaceSlabPoints = surfSlabPoints;
@@ -1448,7 +1506,7 @@ function surfFormBindSave() {
       "#surfaceX", "#surfaceY", "#surfaceDirection", "#surfaceDepth", "#surfaceFinalDepth",
       "#surfaceCupMode", "#surfaceCupSide", "#surfaceCupE1S1", "#surfaceCupE1M", "#surfaceCupE1S2",
       "#surfaceCupE2S1", "#surfaceCupE2M", "#surfaceCupE2S2", "#surfaceCupFinished",
-      "#surfaceSlabSide", "#surfaceSlabFinish", "#surfaceSlabTargetX", "#surfaceSlabTargetY", "#surfaceSlabOriginX", "#surfaceSlabOriginY", "#surfaceCoolant", "#surfaceFraming"];
+      "#surfaceSlabSide", "#surfaceSlabFinish", "#surfaceSlabTargetX", "#surfaceSlabTargetY", "#surfaceSlabFinalDepth", "#surfaceSlabOriginX", "#surfaceSlabOriginY", "#surfaceCoolant", "#surfaceFraming"];
     $(ids.join(", ")).on("change input", function() { surfFormSaveNow(); });
     $("input[name='surfaceType']").on("change input", function() { surfFormSaveNow(); });
   } catch (e) {}
@@ -2361,6 +2419,141 @@ function surfSlabMaxT(origin, dir, quad) {
   return isFinite(tMax) ? Math.max(tMax, 0) : 0;
 }
 
+function surfSlabMaxRect(fr) {
+  // SBL (v3.5.9, Dec 14 2026): THE MAX RECTANGLE
+  // (Dennis's ruling, ~03:29-03:38 EST). The largest
+  // true rectangle that fits inside the measured
+  // quadrilateral, worked in the squared frame
+  // surfSlabTargetRect builds -- front edge the
+  // reference line, the side axis its perpendicular,
+  // corner 1 the focal point: the rectangle's sides
+  // run along the frame axes and it seats where the
+  // slant leaves room, never behind corner 1 along
+  // either axis. Fully general -- any measured
+  // quadrilateral, any slant direction: the width
+  // the wood gives at a seat is read off the quad's
+  // own edges, and the seat / depth search walks
+  // every height the corners define (Dennis's worked
+  // example is the reference case: an edge planting
+  // upward at 15 degrees across a 15-inch blank
+  // climbs h = 15 x tan(15 deg), about 4.02 in, and
+  // the rectangle seats where the slant has climbed
+  // to -- its corner 1 offset from corner 1 by that
+  // same h along the frame). Returns { w, l, a, b }:
+  // the size, and the seat as offsets from corner 1
+  // (a along the front edge, b up the side axis).
+  // Null when the quad gives no rectangle worth the
+  // name.
+  var quad = fr.quad, O = fr.origin, uW = fr.uW, uL = fr.uL;
+  var fp = [], i, j;
+  for (i = 0; i < 4; i++) {
+    fp.push({ w: (quad[i].x - O.x) * uW.x + (quad[i].y - O.y) * uW.y, l: (quad[i].x - O.x) * uL.x + (quad[i].y - O.y) * uL.y });
+  }
+  var lMax = 0;
+  for (i = 0; i < 4; i++) { if (fp[i].l > lMax) { lMax = fp[i].l; } }
+  if (!(lMax > 0.01)) { return null; }
+  // The cross-section at frame height l: the width
+  // interval the wood gives there, read off the four
+  // edges (a corner exactly on the line counts).
+  function spanAt(l) {
+    var lo = Infinity, hi = -Infinity;
+    for (var e = 0; e < 4; e++) {
+      var p = fp[e], q = fp[(e + 1) % 4];
+      var dp = p.l - l, dq = q.l - l;
+      if (Math.abs(dp) < 1e-12) { if (p.w < lo) { lo = p.w; } if (p.w > hi) { hi = p.w; } }
+      if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) {
+        var w = p.w + (q.w - p.w) * (dp / (dp - dq));
+        if (w < lo) { lo = w; }
+        if (w > hi) { hi = w; }
+      }
+    }
+    return isFinite(lo) ? [lo, hi] : null;
+  }
+  // The fit at seat b for depth L: cross-sections
+  // bend only at corner heights, so the span's ends
+  // and the corner heights inside it decide -- the
+  // left offset is the furthest the wood's left edge
+  // reaches into the frame over the span (never
+  // behind corner 1), the width what the narrowest
+  // right edge leaves of it.
+  function fitAt(b, L) {
+    var hs = [b, b + L], k;
+    for (k = 0; k < 4; k++) { if (fp[k].l > b && fp[k].l < b + L) { hs.push(fp[k].l); } }
+    var loMax = -Infinity, hiMin = Infinity;
+    for (var m = 0; m < hs.length; m++) {
+      var sp = spanAt(hs[m]);
+      if (!sp) { return { a: 0, w: 0 }; }
+      if (sp[0] > loMax) { loMax = sp[0]; }
+      if (sp[1] < hiMin) { hiMin = sp[1]; }
+    }
+    var a = Math.max(loMax, 0);
+    return { a: a, w: hiMin - a };
+  }
+  // The best width at a given depth: for fixed L the
+  // width is piecewise linear in the seat and bends
+  // only where the span's ends cross a corner
+  // height, so those seats decide. Ties go to the
+  // seat nearest corner 1 -- corner 1 is the focal
+  // point.
+  function bestAtDepth(L) {
+    var bs = [0, lMax - L], k;
+    for (k = 0; k < 4; k++) {
+      if (fp[k].l >= 0 && fp[k].l <= lMax - L) { bs.push(fp[k].l); }
+      var bb = fp[k].l - L;
+      if (bb >= 0 && bb <= lMax - L) { bs.push(bb); }
+    }
+    var best = null;
+    for (var n = 0; n < bs.length; n++) {
+      var f = fitAt(bs[n], L);
+      if (!(f.w > 0)) { continue; }
+      if (!best || f.w > best.w + 1e-9) { best = { w: f.w, a: f.a, b: bs[n] }; continue; }
+      if (Math.abs(f.w - best.w) <= 1e-9 && (bs[n] < best.b - 1e-9 || (Math.abs(bs[n] - best.b) <= 1e-9 && f.a < best.a - 1e-9))) { best = { w: f.w, a: f.a, b: bs[n] }; }
+    }
+    return best;
+  }
+  // Depths worth testing: every corner height, every
+  // difference of corner heights, and what each
+  // leaves of the full depth -- the width's shape
+  // can only change there. Between two of them the
+  // area is a single smooth curve, so a ternary
+  // polish of each stretch finds its peak.
+  var evs = [lMax];
+  for (i = 0; i < 4; i++) {
+    if (fp[i].l > 0) { evs.push(fp[i].l); }
+    for (j = 0; j < 4; j++) { var dd = fp[i].l - fp[j].l; if (dd > 0) { evs.push(dd); } }
+    var d2 = lMax - fp[i].l; if (d2 > 0) { evs.push(d2); }
+  }
+  evs.sort(function(x, y) { return x - y; });
+  var depths = [];
+  for (i = 0; i < evs.length; i++) {
+    if (evs[i] > 1e-9 && evs[i] <= lMax + 1e-9 && (depths.length === 0 || evs[i] - depths[depths.length - 1] > 1e-9)) { depths.push(Math.min(evs[i], lMax)); }
+  }
+  var best = null;
+  function consider(L) {
+    if (!(L > 0) || L > lMax) { return; }
+    var f = bestAtDepth(L);
+    if (!f) { return; }
+    var area = f.w * L;
+    if (!best || area > best.area + 1e-9 || (Math.abs(area - best.area) <= 1e-9 && (f.b < best.b - 1e-9 || (Math.abs(f.b - best.b) <= 1e-9 && f.a < best.a - 1e-9)))) {
+      best = { w: f.w, l: L, a: f.a, b: f.b, area: area };
+    }
+  }
+  for (i = 0; i < depths.length; i++) { consider(depths[i]); }
+  var bounds = [0].concat(depths);
+  for (i = 0; i + 1 < bounds.length; i++) {
+    var lo = bounds[i], hi = bounds[i + 1];
+    for (var it = 0; it < 60; it++) {
+      var m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+      var g1 = bestAtDepth(m1), g2 = bestAtDepth(m2);
+      var a1 = g1 ? g1.w * m1 : 0, a2 = g2 ? g2.w * m2 : 0;
+      if (a1 < a2) { lo = m1; } else { hi = m2; }
+    }
+    consider((lo + hi) / 2);
+  }
+  if (!best || !(best.w > 0.01) || !(best.l > 0.01)) { return null; }
+  return { w: best.w, l: best.l, a: best.a, b: best.b };
+}
+
 function surfSlabTargetRect(truePts, wMm, lMm, diaMm) {
   // DIMENSION-TO (Dennis, Dec 13 2026 ~13:55-13:59 EST):
   // the finished rectangle, anchored at true 0,0 on BOTH
@@ -2418,6 +2611,28 @@ function surfSlabTargetRect(truePts, wMm, lMm, diaMm) {
   if (!(c1LLen > 1e-9)) { return { refusal: true, best: null, origin: null, askedW: wMm, askedL: lMm }; }
   var c1UW = { x: -fr.uW.x, y: -fr.uW.y };
   var c1UL = { x: (c1Side.x - c1Pt.x) / c1LLen, y: (c1Side.y - c1Pt.y) / c1LLen };
+  // SBL (v3.5.8, Dec 14 2026): AUTO-SQUARING --
+  // Dennis's ruling (~03:09-03:10 EST: right angles
+  // at the corners, the front edge the reference).
+  // The frame is squared to a TRUE RECTANGLE: the
+  // side axis is the front edge's own perpendicular,
+  // not the slab's possibly-slanted side edge, so
+  // opposite sides come out parallel and every
+  // corner a right angle, and the width/length this
+  // frame reports are the rectangle's side lengths.
+  // The measured quad still judges the fit below --
+  // a rectangle that pokes off the real wood refuses
+  // with the counter-offer, exactly as before. On a
+  // slab whose side edge already stands square to
+  // its front edge the perpendicular IS that edge
+  // (bit for bit on an axis-aligned capture), so
+  // squared and unsquared frames agree there and
+  // the jobs do not change. The guard keeps the
+  // measured edge if the geometry ever ran the
+  // other way (the frame's established handedness
+  // says it cannot).
+  var c1Perp = { x: -c1UW.y, y: c1UW.x };
+  if (c1Perp.x * c1UL.x + c1Perp.y * c1UL.y > 0) { c1UL = c1Perp; }
   var c1MeasW = 0, c1MeasL = 0;
   for (ci = 0; ci < 4; ci++) {
     var c1Dw = (c1Quad[ci].x - c1Pt.x) * c1UW.x + (c1Quad[ci].y - c1Pt.y) * c1UW.y;
@@ -2472,6 +2687,41 @@ function surfSlabTargetRect(truePts, wMm, lMm, diaMm) {
     best = { w: Math.min(surfSlabMaxT(O, fr.uW, fr.quad), surfSlabMaxT(pL0, fr.uW, fr.quad)), l: l0, kept: "neither" };
   }
   if (best && (!(best.w > 0.01) || !(best.l > 0.01))) { best = null; }
+  // SBL (v3.5.9, Dec 14 2026): THE MAX-RECTANGLE
+  // COUNTER-OFFER (Dennis's ruling, ~03:29-03:38 EST:
+  // "Program could say max rectangular piece you can
+  // get from this trapezoidal blank is X by Y
+  // inches"). The anchored frame cannot always seat
+  // a rectangle -- an acute corner at corner 1 (the
+  // 82-degree sketch) refuses every anchored ask, and
+  // the kept-dimension offer above dies with it -- so
+  // the counter-offer is now the LARGEST true
+  // rectangle the measured quad gives in the squared
+  // frame, corner 1 the focal point of the sizing.
+  // When the ask IS that rectangle (the accept path
+  // stores the offered size, floored a hair under,
+  // and asks again), the job seats on the rectangle
+  // itself: its own corner 1 is the origin -- "New
+  // corner 1 becomes 0,0" -- and the datum
+  // re-anchors there through the same chain as any
+  // dimension-to.
+  var maxR = surfSlabMaxRect(fr);
+  if (maxR) {
+    var seatO = { x: O.x + maxR.a * fr.uW.x + maxR.b * fr.uL.x, y: O.y + maxR.a * fr.uW.y + maxR.b * fr.uL.y };
+    if (W <= maxR.w + 1e-6 && L <= maxR.l + 1e-6 && W >= maxR.w - 0.03 && L >= maxR.l - 0.03) {
+      var ptAtS = function(w, l) { return { x: seatO.x + w * fr.uW.x + l * fr.uL.x, y: seatO.y + w * fr.uW.y + l * fr.uL.y }; };
+      var sRect = (fr.uW.x * fr.uL.y - fr.uW.y * fr.uL.x) > 0
+        ? [ptAtS(0, 0), ptAtS(W, 0), ptAtS(W, L), ptAtS(0, L)]
+        : [ptAtS(0, 0), ptAtS(0, L), ptAtS(W, L), ptAtS(W, 0)];
+      var sTerr = surfSlabInsetQuad(sRect, diaMm / 2);
+      if (!sTerr) {
+        return { refusal: true, best: null, origin: seatO, askedW: W, askedL: L, bitTooWide: true };
+      }
+      return { rect: sRect, territory: sTerr, origin: seatO, w: W, l: L, seated: true };
+    }
+    best = { w: maxR.w, l: maxR.l, kept: "max", maxRect: true };
+    return { refusal: true, askedW: W, askedL: L, best: best, origin: { x: O.x, y: O.y }, maxRect: { origin: seatO, a: maxR.a, b: maxR.b } };
+  }
   return { refusal: true, askedW: W, askedL: L, best: best, origin: { x: O.x, y: O.y } };
 }
 
@@ -2482,6 +2732,23 @@ function surfSlabTargetsMm() {
     x: isFinite(x) ? surfSlabToMm(x) : 0,
     y: isFinite(y) ? surfSlabToMm(y) : 0
   };
+}
+
+function surfSlabFinalDepthMm() {
+  // The typed finished thickness (the FINAL
+  // DIMENSIONS' third number), canonical mm; 0 when
+  // unset -- no target, Side 1 planes to the lowest
+  // point exactly as before.
+  var d = parseFloat($("#surfaceSlabFinalDepth").val());
+  return isFinite(d) ? surfSlabToMm(d) : 0;
+}
+
+function surfSlabFormFinalDepthMm() {
+  // The same value read the way the plan reads the
+  // finish height (the holder rides in display
+  // units; surfSlabFormFinishMm's pattern).
+  var f = parseFloat($("#surfaceSlabFinalDepth").val());
+  return surfCurrentUnits == "in" ? f * 25.4 : f;
 }
 
 function surfSlabTargetDisp(sel) {
@@ -2544,6 +2811,20 @@ function surfSlabTargetTyped() {
   surfSlabSummaryUpdate();
 }
 
+function surfSlabFinalDepthTyped() {
+  // The review's finished-thickness input,
+  // mirroring surfSlabTargetTyped: the typed value
+  // lands in the hidden holder, the form saves, and
+  // the plan reworks. The thickness moves no origin
+  // -- 0,0 belongs to the width and depth -- so
+  // there is no stored-origin recalculation here.
+  var d = surfSlabFieldNum("surfSlabFinalDepthIn");
+  $("#surfaceSlabFinalDepth").val(isFinite(d) ? surfFmt(d, 3) : "0");
+  surfFormSaveNow();
+  surfSlabPlanUpdate();
+  surfSlabSummaryUpdate();
+}
+
 function surfSlabTargetAccept() {
   // The counter-offer's one action: take the best size
   // the set points give, in place of retyping. The best
@@ -2567,7 +2848,12 @@ function surfSlabTargetAccept() {
     surfFormSaveNow();
     surfSlabUpdateStoredOrigin();
     surfSlabRender();
-    surfSlabMsg("Best size set - " + surfSlabFmt(tr.best.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(tr.best.l) + " " + surfSlabUnitWord() + " deep, anchored at true 0,0. The plan above is reworked at that size.");
+    if (tr.best.maxRect) {
+      var orgA = surfSlabStoredOriginMm();
+      surfSlabMsg("Max size set - " + surfSlabFmt(tr.best.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(tr.best.l) + " " + surfSlabUnitWord() + " deep. Its corner 1 is the new true 0,0" + (orgA ? " (stored at X " + surfSlabFmt(orgA.x) + ", Y " + surfSlabFmt(orgA.y) + ")" : "") + ". The plan above is reworked at that size.");
+    } else {
+      surfSlabMsg("Best size set - " + surfSlabFmt(tr.best.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(tr.best.l) + " " + surfSlabUnitWord() + " deep, anchored at true 0,0. The plan above is reworked at that size.");
+    }
     return;
   }
   if (tr && !tr.refusal) {
@@ -3044,12 +3330,38 @@ function surfSlabBoxPanelHtml() {
     var v = surfSlabBoxValue(def);
     rows += "<p style='margin:2px 0;'><b>" + def.label + "</b> " +
       ((v === null) ? "<span class='fg-gray'>not set</span>" : surfSlabFmt(v) + " " + surfSlabUnitWord()) +
-      " <button class='button small success' onclick='surfSlabBoxSet(\"" + def.label + "\")'>Set " + def.label + "</button></p>";
+      " <button class='button small success' onclick='surfSlabBoxSet(\"" + def.label + "\")'>Set " + def.label + "</button>" +
+      " <button class='button small' onclick='surfSlabBoxProbe(\"" + def.label + "\")'>Probe " + def.label + "</button></p>";
   }
   return "<div style='border:1px solid #888; border-radius:6px; padding:8px; margin:0 0 10px;'>" +
     "<p style='margin:0 0 4px;'><b>Set any reading on its own</b></p>" +
     "<p style='margin:0 0 6px;'>Jog to the spot, then press that reading's own Set button - it takes the machine's live reading (in " + surfSlabUnitWord() + ") into that box only. The walk above is untouched: it keeps its own place.</p>" +
-    rows + "</div>";
+    rows + surfSlabProbePanelHtml() + "</div>";
+}
+
+function surfSlabProbePanelHtml() {
+  // SBL (v3.5.7, Dec 14 2026): the probe block at the
+  // foot of the per-box panel -- what probing is, the
+  // standing spindle warning, and where the touch test
+  // stands. State is read through typeof guards: this
+  // panel renders inside every capture render, in every
+  // context the wizard runs in.
+  var pTested = (typeof surfSlabProbeTested != "undefined") ? surfSlabProbeTested : false;
+  var pArmed = (typeof surfSlabProbeTestArmed != "undefined") ? surfSlabProbeTestArmed : false;
+  var pPending = (typeof surfSlabProbePending != "undefined") ? surfSlabProbePending : null;
+  var head = "<div style='border-top:1px solid #888; margin-top:8px; padding-top:6px;'>" +
+    "<p style='margin:0 0 4px;'><b>Or probe a reading</b></p>" +
+    "<p style='margin:0 0 6px;'>Foil tape on the slab's edge, the probe clip on the bit: jog close to the spot, press that reading's Probe button, and the machine makes the last of the approach itself and takes the reading off the touch. <b>The spindle stays OFF for every probe</b> - a spinning bit would shred the foil and lie about the edge.</p>";
+  if (pPending) {
+    head += "<p style='margin:0 0 4px;'>Probing " + pPending.label + " - the machine is feeling for the touch now.</p>";
+  } else if (pArmed) {
+    head += "<p style='margin:0 0 4px;'>Touch test running - touch the bit to the foil now, and hold it there a moment.</p>";
+  } else if (pTested) {
+    head += "<p style='margin:0 0 4px;'>Touch test passed - probing is armed for this session. <button class='button small' onclick='surfSlabProbeTouchTest()'>Run the touch test again</button></p>";
+  } else {
+    head += "<p style='margin:0 0 4px;'>Before the first probe of a session, the circuit has to prove itself: <button class='button small' onclick='surfSlabProbeTouchTest()'>Touch test</button> - press it, then touch the bit to the foil; the program watches for the touch. No test, no probing.</p>";
+  }
+  return head + "</div>";
 }
 
 function surfSlabPointNames(h) {
@@ -3067,6 +3379,294 @@ function surfSlabPointNames(h) {
   return cn ? ("X" + cn + " · Y" + cn + " · Z" + (h + 1)) : ("Z" + (h + 1));
 }
 // --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) END -----
+// --- SBL Probe capture (surfacing-v43, v3.5.7, Dec 14 2026) BEGIN ---
+// PROBE-DRIVEN CAPTURE -- Dennis's idea, dictated live
+// Dec 14 2026 (~02:04-02:05 EST): foil tape on the slab's
+// edges (HVAC aluminum foil tape, or copper foil tape) +
+// the probe clip on the bit turns every capture point
+// into an electrical touch. Each of the fourteen readings
+// in the per-box panel carries a Probe button beside its
+// Set: jog near the point, press Probe, and the machine
+// makes the final approach itself -- a bounded G38.2 move
+// in that reading's own direction (the left edges -X, the
+// right edges +X, the front edge -Y, the back edge +Y,
+// the heights -Z; 10 mm of search at 25 mm/min) -- and
+// the reading that lands is GRBL's own probe position
+// from its [PRB:] report, converted out of machine
+// coordinates into the work frame the Set buttons store,
+// and written through the very same stores a Set writes
+// (the corner edits for X/Y, the landed point for Z). A
+// probed set and a manual set of the same touch are the
+// same capture; the jobs built from them do not differ.
+// THE GUARDS, every one refusing OUT LOUD and capturing
+// nothing:
+//  - THE TOUCH TEST: the first probe of a capture
+//    session (the state resets every time the slab
+//    capture opens, in surfSlabOpen) is refused until
+//    the operator proves the circuit: clip on the bit,
+//    touch the bit to the foil, and the program must
+//    SEE the probe pin trigger (the Pn: field of GRBL's
+//    status, which the server already carries as
+//    machine.inputs). A dead circuit can never become
+//    a blind drive into the edge.
+//  - ALREADY TRIGGERED: if the pin reads triggered
+//    before a probe move starts, the probe is refused --
+//    the clip is shorted, the foil is touching ground,
+//    or the bit is already on the foil; a move from
+//    there would capture a lie.
+//  - NO CONTACT: if the move ends and GRBL reports the
+//    probe never touched ([PRB:] success flag 0), or the
+//    move finishes with no fresh report at all, the
+//    failure is said out loud and nothing is captured.
+//  - The panel states it plainly, over every probe
+//    control: THE SPINDLE STAYS OFF during probing.
+// The result arrives on the status the server already
+// keeps (machine.probe, parsed from [PRB:] by the
+// server); a watcher polls it while a probe or the
+// touch test is outstanding.
+var surfSlabProbeTested = false;
+var surfSlabProbeTestArmed = false;
+var surfSlabProbePending = null;
+var surfSlabProbeTimer = null;
+var SURF_PROBE_DIST_MM = 10;
+var SURF_PROBE_FEED = 25;
+var SURF_PROBE_TIMEOUT_MS = 45000;
+
+function surfSlabProbeDir(label) {
+  // The approach direction of each reading, off the
+  // LOCKED corner map (corner 1 front-left, 2 back-left,
+  // 3 back-right, 4 front-right): the left edges are
+  // probed travelling -X, the right edges +X, the front
+  // edge -Y, the back edge +Y, and every height comes
+  // down -Z onto the foil on the top face. Keyed by the
+  // reading's label -- the label IS the corner, whichever
+  // way the grain runs.
+  var map = {
+    X1: { axis: "X", dir: -1 }, X2: { axis: "X", dir: -1 },
+    X3: { axis: "X", dir: 1 }, X4: { axis: "X", dir: 1 },
+    Y1: { axis: "Y", dir: -1 }, Y4: { axis: "Y", dir: -1 },
+    Y2: { axis: "Y", dir: 1 }, Y3: { axis: "Y", dir: 1 },
+    Z1: { axis: "Z", dir: -1 }, Z2: { axis: "Z", dir: -1 },
+    Z3: { axis: "Z", dir: -1 }, Z4: { axis: "Z", dir: -1 },
+    Z5: { axis: "Z", dir: -1 }, Z6: { axis: "Z", dir: -1 }
+  };
+  return map[label] || null;
+}
+
+function surfSlabProbePinOn() {
+  // The probe pin's live state: GRBL reports it in the
+  // Pn: field of every status report, and the server
+  // carries it as machine.inputs (an array of pin
+  // letters; P is the probe). No status or no inputs
+  // field: not on.
+  var st = surfStatus();
+  var inp = (st && st.machine && st.machine.inputs) ? st.machine.inputs : null;
+  if (!inp) { return false; }
+  for (var i = 0; i < inp.length; i++) { if (inp[i] == "P") { return true; } }
+  return false;
+}
+
+function surfSlabProbeResult() {
+  // GRBL's last probe report, as the server parsed it
+  // from [PRB:]: the contact position in MACHINE
+  // coordinates, and the success flag (1 = contact,
+  // 0 = the move ended with no contact, -1 = no probe
+  // has reported yet). The values arrive as strings;
+  // read them as numbers, in mm -- when the firmware
+  // reports in inches the server scales positions to mm
+  // but leaves the probe report raw, so scale it here
+  // the same way it scales a position.
+  var st = surfStatus();
+  var pr = (st && st.machine && st.machine.probe) ? st.machine.probe : null;
+  if (!pr) { return null; }
+  var f = (st.machine.firmware && st.machine.firmware.reportInches) ? 25.4 : 1;
+  var out = { x: parseFloat(pr.x) * f, y: parseFloat(pr.y) * f, z: parseFloat(pr.z) * f, state: parseInt(pr.state, 10) };
+  if (!isFinite(out.x) || !isFinite(out.y) || !isFinite(out.z) || !isFinite(out.state)) { return null; }
+  return out;
+}
+
+function surfSlabProbeWorkValue(axisLower) {
+  // The probe report is in machine coordinates; the Set
+  // buttons store WORK coordinates (position.work --
+  // machine minus the work offset). Convert the one
+  // probed axis the same way the server builds
+  // position.work, so a probed reading and a set reading
+  // of the same touch are the same number in the store.
+  var st = surfStatus();
+  var pr = surfSlabProbeResult();
+  if (!st || !pr) { return null; }
+  var off = (st.machine && st.machine.position && st.machine.position.offset) ? st.machine.position.offset[axisLower] : null;
+  if (typeof off != "number" || !isFinite(off)) { return null; }
+  var v = pr[axisLower] - off;
+  return isFinite(v) ? v : null;
+}
+
+function surfSlabProbeWatch() {
+  // The watcher: a light timer that polls the live
+  // status while a touch test or a probe is outstanding,
+  // and puts itself away when neither is.
+  if (surfSlabProbeTimer) { return; }
+  surfSlabProbeTimer = setInterval(function() {
+    try { surfSlabProbePoll(); } catch (ePoll) {}
+    if (!surfSlabProbePending && !surfSlabProbeTestArmed) {
+      clearInterval(surfSlabProbeTimer);
+      surfSlabProbeTimer = null;
+    }
+  }, 250);
+}
+
+function surfSlabProbeTouchTest() {
+  if (!surfMeasureConnected()) { surfSlabRender(); surfSlabMsg("Touch test NOT started - not connected to the machine. Connect first, then run the test."); return; }
+  if (surfSlabProbePinOn()) {
+    surfSlabRender();
+    surfSlabMsg("Touch test NOT started - the probe already reads TRIGGERED with nothing touching it. The clip is shorted, the foil is touching something grounded, or the bit is already resting on the foil. Clear that first, then run the test.");
+    return;
+  }
+  surfSlabProbeTested = false;
+  surfSlabProbeTestArmed = true;
+  surfSlabProbeWatch();
+  surfSlabRender();
+  surfSlabMsg("Touch test running: clip on the bit, SPINDLE OFF - now touch the bit to the foil on the slab and hold it there a moment. The program is watching the probe pin; when it sees the touch, probing is armed.");
+}
+
+function surfSlabBoxProbe(label) {
+  if (typeof surfSlabLoopSets == "undefined") { return; }
+  var def = null, i;
+  for (i = 1; i < surfSlabLoopSets.length; i++) { if (surfSlabLoopSets[i] && surfSlabLoopSets[i].label == label) { def = surfSlabLoopSets[i]; break; } }
+  if (!def) { return; }
+  if (!surfMeasureConnected()) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - not connected to the machine. Connect first, then Probe."); return; }
+  if (surfJobRunning()) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - a job is running. Probes wait until the job is finished or stopped."); return; }
+  if ((typeof surfStartupLocked == "function") && surfStartupLocked()) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - the machine is locked. Clear the alarm and home it first (the red banner at the top of the main window walks you through it), then Probe."); return; }
+  var st = surfStatus();
+  var w = (st && st.machine && st.machine.position) ? st.machine.position.work : null;
+  if (!w) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - no live position reading from the machine yet. Give it a moment, then Probe again."); return; }
+  if (!surfSlabProbeTested) {
+    surfSlabRender();
+    surfSlabMsg(label + " was NOT probed - the touch test has not been passed yet in this session. Foil tape on the edge, clip on the bit, SPINDLE OFF: press Touch test in the probe panel below, then touch the bit to the foil so the program can see the circuit work. No test, no probing - a dead circuit must never become a blind drive into the edge.");
+    return;
+  }
+  if (surfSlabProbePending) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - the " + surfSlabProbePending.label + " probe is still running. One probe at a time; let it land first."); return; }
+  if (surfSlabProbePinOn()) {
+    surfSlabRender();
+    surfSlabMsg(label + " was NOT probed - the probe already reads TRIGGERED before the move even starts. The clip is shorted, the foil is touching something grounded, or the bit is already on the foil. Clear that, then Probe again - a reading taken from here would be a lie.");
+    return;
+  }
+  var pd = surfSlabProbeDir(label);
+  if (!pd) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - this reading has no probe direction."); return; }
+  var before = surfSlabProbeResult();
+  surfSlabProbePending = {
+    label: label, def: def, axis: pd.axis, dir: pd.dir,
+    before: before ? { x: before.x, y: before.y, z: before.z, state: before.state } : null,
+    sawPin: false, since: Date.now()
+  };
+  // The probe move: a bounded G38.2 in the reading's own
+  // direction -- 10 mm of search at 25 mm/min, relative,
+  // in mm, with absolute mode restored behind it. GRBL
+  // stops the move itself the instant the foil is
+  // touched, and reports the contact position in [PRB:].
+  sendGcode("G21 G91 G38.2 " + pd.axis + (pd.dir * SURF_PROBE_DIST_MM).toFixed(1) + " F" + SURF_PROBE_FEED + "\nG90\n");
+  surfSlabProbeWatch();
+  surfSlabRender();
+  surfSlabMsg("Probing " + label + " - the machine is feeling for the " + (def.kind == "z" ? "top face" : "edge") + ", spindle OFF. Keep clear; the reading lands the moment the bit touches the foil.");
+}
+
+function surfSlabProbeCapture(p, val) {
+  // A probe made contact: land its reading through the
+  // SAME stores the reading's own Set button writes --
+  // the corner edit for X/Y, the landed point for Z --
+  // with the same continuous-jog force-off, save and
+  // summary tail a Set runs. A probed set and a manual
+  // set of the same touch are the same capture, and
+  // build the same job.
+  var def = p.def, label = p.label;
+  function probeForceJogOff() {
+    if (typeof surfJogContinuousOn == "function" && surfJogContinuousOn()) {
+      if (typeof surfJogTravelStop == "function") { surfJogTravelStop(); }
+      if (typeof surfJogSetContinuous == "function") { surfJogSetContinuous("slab", false); }
+    }
+  }
+  if (typeof val != "number" || !isFinite(val)) {
+    surfSlabRender();
+    surfSlabMsg(label + " was NOT probed - the probe touched, but its position could not be read back. Nothing was captured. Probe again.");
+    return;
+  }
+  if (def.kind == "z") {
+    if (!surfSlabLoopLandZ(def.point, val)) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - that height has nowhere to land yet. Set this point's corner readings first (its X and Y boxes are in this same list), then Probe its height."); return; }
+    probeForceJogOff();
+    surfSlabRender();
+    surfSlabMsg(label + " probed - this point's height is now " + surfSlabFmt(val) + " " + surfSlabUnitWord() + " (the probe's own reading, off the foil). Nothing else changed.");
+    return;
+  }
+  if (!surfSlabCornerEdits[def.corner]) { surfSlabCornerEdits[def.corner] = {}; }
+  surfSlabCornerEdits[def.corner][def.kind] = val;
+  surfSlabLoopRefit();
+  probeForceJogOff();
+  surfSlabSavePoints();
+  surfSlabSummaryUpdate();
+  surfSlabRender();
+  surfSlabMsg(label + " probed - its reading is now " + surfSlabFmt(val) + " " + surfSlabUnitWord() + " (the probe's own reading, off the foil). Nothing else changed.");
+}
+
+function surfSlabProbePoll() {
+  // The watcher body: drives the touch test and any
+  // probe in flight off the live status. The timer calls
+  // it in the program; every decision it can make is
+  // here, in the open.
+  if (surfSlabProbeTestArmed) {
+    if (surfSlabProbePinOn()) {
+      surfSlabProbeTestArmed = false;
+      surfSlabProbeTested = true;
+      surfSlabRender();
+      surfSlabMsg("Touch test PASSED - the program saw the bit touch the foil, so the circuit is proven. Probing is armed for this session. The spindle stays OFF for every probe.");
+    }
+    return;
+  }
+  var p = surfSlabProbePending;
+  if (!p) { return; }
+  if (surfSlabProbePinOn()) { p.sawPin = true; }
+  var res = surfSlabProbeResult();
+  var changed = false;
+  if (res) {
+    if (!p.before) { changed = res.state >= 0; }
+    else { changed = (res.x != p.before.x || res.y != p.before.y || res.z != p.before.z || res.state != p.before.state); }
+  }
+  if (changed && res.state == 1) {
+    surfSlabProbePending = null;
+    surfSlabProbeCapture(p, surfSlabProbeWorkValue(p.axis.toLowerCase()));
+    return;
+  }
+  if (changed && res.state == 0) {
+    surfSlabProbePending = null;
+    surfSlabRender();
+    surfSlabMsg(p.label + " was NOT probed - the bit travelled the full search distance and never touched the foil. Nothing was captured. Jog closer to the " + (p.def.kind == "z" ? "top face" : "edge") + ", check the foil and the clip, then Probe again.");
+    return;
+  }
+  var st = surfStatus();
+  var run = (st && st.comms) ? st.comms.runStatus : null;
+  if (run == "Idle" && (Date.now() - p.since > 2000)) {
+    // The move is over and no fresh report arrived: the
+    // report on file either IS this contact (the pin
+    // fired, and the bit re-touched the exact spot a
+    // previous probe already recorded -- the same edge,
+    // probed twice), or the move ended dry and GRBL's
+    // answer never made it onto the status.
+    surfSlabProbePending = null;
+    if (p.sawPin && res && res.state == 1) {
+      surfSlabProbeCapture(p, surfSlabProbeWorkValue(p.axis.toLowerCase()));
+    } else {
+      surfSlabRender();
+      surfSlabMsg(p.label + " was NOT probed - the bit travelled the full search distance and never touched the foil. Nothing was captured. Jog closer to the " + (p.def.kind == "z" ? "top face" : "edge") + ", check the foil and the clip, then Probe again.");
+    }
+    return;
+  }
+  if (Date.now() - p.since > SURF_PROBE_TIMEOUT_MS) {
+    surfSlabProbePending = null;
+    surfSlabRender();
+    surfSlabMsg(p.label + " was NOT probed - no answer came back from the probe. Nothing was captured. Check the connection and the probe wiring, then Probe again.");
+  }
+}
+// --- SBL Probe capture (surfacing-v43, v3.5.7, Dec 14 2026) END -----
+
 
 function surfSlabLoopPanelHtml() {
   var step = (typeof surfSlabLoopStep != "undefined") ? surfSlabLoopStep : 0;
@@ -3666,6 +4266,8 @@ function surfSlabPlanHtml() {
         if (trPl && !trPl.refusal) {
           var soPl = surfSlabStoredOriginMm() || trPl.origin;
           head += "<br>Dimensioned to <b>" + surfSlabFmt(trPl.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(trPl.l) + " " + surfSlabUnitWord() + " deep</b>, anchored at true 0,0 - dimensioned 0,0 stored at X " + surfSlabFmt(soPl.x) + ", Y " + surfSlabFmt(soPl.y) + ".";
+        } else if (trPl && trPl.best && trPl.best.maxRect) {
+          head += "<br><span class='fg-red'>Your dimensions will not be sufficient for this piece. You asked for " + surfSlabFmt(trPl.askedW) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(trPl.askedL) + " " + surfSlabUnitWord() + " deep, but the set points do not give that from true 0,0. The max rectangular piece you can get from this blank is <b>" + surfSlabFmt(trPl.best.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(trPl.best.l) + " " + surfSlabUnitWord() + " deep</b> - take it, and its corner 1 becomes the new true 0,0.</span> <button class='button primary' onclick='surfSlabTargetAccept()'>Use the best size</button>";
         } else if (trPl && trPl.best) {
           head += "<br><span class='fg-red'>Your dimensions will not be sufficient for this piece. You asked for " + surfSlabFmt(trPl.askedW) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(trPl.askedL) + " " + surfSlabUnitWord() + " deep, but the set points do not give that from true 0,0. The best we can make this piece is <b>" + surfSlabFmt(trPl.best.w) + " " + surfSlabUnitWord() + " wide x " + surfSlabFmt(trPl.best.l) + " " + surfSlabUnitWord() + " deep</b> (keeping your " + trPl.best.kept + ").</span> <button class='button primary' onclick='surfSlabTargetAccept()'>Use the best size</button>";
         } else {
@@ -3680,6 +4282,21 @@ function surfSlabPlanHtml() {
     return head + "<br>Set a <b>Cut Depth per Pass</b> above zero and the wizard works the passes out.";
   }
   var floorMm = null;
+  if (!side2) {
+    // SBL (v3.5.8, Dec 14 2026): the FINAL
+    // DIMENSIONS' finished thickness, when one is
+    // typed, is Side 1's floor -- validated against
+    // the measured slab in the wizard's refusal
+    // style: a piece cannot finish thicker than its
+    // thinnest measured point.
+    var fdPl = surfSlabFormFinalDepthMm();
+    if (isFinite(fdPl) && fdPl > 0) {
+      if (fdPl > hl.low + 1e-9) {
+        return head + "<br><span class='fg-red'>Your dimensions will not be sufficient for this piece. The finished thickness you asked for (" + surfSlabFmt(fdPl) + " " + surfSlabUnitWord() + ") is above the slab's lowest measured point (" + surfSlabFmt(hl.low) + " " + surfSlabUnitWord() + ") - the piece cannot finish thicker than the thinnest wood the set points give.</span>";
+      }
+      floorMm = fdPl;
+    }
+  }
   if (side2) {
     floorMm = surfSlabFormFinishMm();
     if (!isFinite(floorMm) || floorMm <= 0) {
@@ -3698,7 +4315,7 @@ function surfSlabPlanHtml() {
     var above = k == 0 ? plan.high : plan.levels[k - 1];
     lines += "Pass " + (k + 1) + ": cut " + surfSlabFmt(above - plan.levels[k]) + " " + surfSlabUnitWord() + " deep, at Z " + surfSlabFmt(plan.levels[k]) + " " + surfSlabUnitWord() + "<br>";
   }
-  var floorWord = side2 ? "the finish height" : "the lowest point";
+  var floorWord = side2 ? "the finish height" : (floorMm !== null ? "the finished thickness" : "the lowest point");
   return head + "<br>Total depth <b>" + surfSlabFmt(plan.high - plan.floor) + " " + surfSlabUnitWord() + "</b> in <b>" + plan.levels.length + (plan.levels.length == 1 ? " pass" : " passes") + "</b> at " + surfSlabFmt(depthMm) + " " + surfSlabUnitWord() + " per pass:<br>" + lines + "The final pass lands exactly on <b>" + floorWord + "</b> (Z " + surfSlabFmt(plan.floor) + " " + surfSlabUnitWord() + "). No pass starts above the highest point, and every pass is trimmed to the wood - the bit cuts only where the slab stands above that pass, never sweeping over the hollow. The four corners set the territory, so a tapered slab does not sweep air off its edges either.";
 }
 
@@ -4160,6 +4777,14 @@ function surfSlabOpen() {
   surfSlabRestoredSet = surfSlabPoints.length >= 6;
   surfSlabLoopStep = 0;
   surfSlabLoopLanded = {};
+  // SBL (v3.5.7, Dec 14 2026): a new capture session
+  // starts unproven -- the probe touch test must be
+  // passed again before the first probe of THIS
+  // session (a new slab means new foil, and the circuit
+  // proves itself per session, never once for all).
+  surfSlabProbeTested = false;
+  surfSlabProbeTestArmed = false;
+  surfSlabProbePending = null;
   surfSlabSlabAsked = false;
   surfJogTravelStop(); // SBL v3.1.8: opening the dialogue never leaves a travel running
   surfSlabZeroed = false;
@@ -4312,7 +4937,7 @@ function surfSlabRender() {
       "<div style='display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start;'>" +
       "<div style='flex:1 1 300px; min-width:260px;'>" +
       "<center>" + surfSlabSvgPoints() + "</center>" +
-      "<p><b>Finished size (dimension to)</b> - anchored at true 0,0, worked from the initial coordinates set: Width <input id='surfSlabTargetXIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetX") + "' oninput='surfSlabTargetTyped()'> x Deep <input id='surfSlabTargetYIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetY") + "' oninput='surfSlabTargetTyped()'> " + surfSlabUnitWord() + " - leave blank for the measured size. When a size is entered, 0,0 is recalculated for the dimensioned piece and stored.</p>" +
+      "<p><b>Finished size (dimension to)</b> - anchored at true 0,0, worked from the initial coordinates set: Width <input id='surfSlabTargetXIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetX") + "' oninput='surfSlabTargetTyped()'> x Deep <input id='surfSlabTargetYIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetY") + "' oninput='surfSlabTargetTyped()'> x Finished thickness <input id='surfSlabFinalDepthIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabFinalDepth") + "' oninput='surfSlabFinalDepthTyped()'> " + surfSlabUnitWord() + " - leave blank for the measured size. When a size is entered, 0,0 is recalculated for the dimensioned piece and stored. A finished thickness planes the piece down to exactly that thickness; a size the measured slab cannot give is refused out loud.</p>" +
       "<p>Every number below is editable - type over any of them and the plan is reworked from what you typed.</p>" +
       "<p>" + surfSlabRows() + "</p>" +
       "<div id='surfSlabPlan' style='margin:8px 0;'>" + surfPlanHtml + "</div>" +
@@ -4449,6 +5074,7 @@ function surfSlabDifferentSlab() {
   surfSlabPoints = [];
   $("#surfaceSlabTargetX").val("0");
   $("#surfaceSlabTargetY").val("0");
+  $("#surfaceSlabFinalDepth").val("0");
   $("#surfaceSlabOriginX").val("0");
   $("#surfaceSlabOriginY").val("0");
   try { surfFormSaveNow(); } catch (e) {}
@@ -4543,6 +5169,22 @@ function createSlabFlattenGcode(data) {
     }
     floor = finish;
   }
+  // SBL (v3.5.8, Dec 14 2026): the FINAL DIMENSIONS'
+  // finished thickness is Side 1's floor when one is
+  // typed: the job planes the piece to exactly that
+  // thickness. A thickness above the slab's lowest
+  // measured point asks for wood the set points do
+  // not give -- refused out loud, and no job is
+  // built. Equal to the lowest point, the floor is
+  // the floor it always was: the job is unchanged.
+  var finalDepth = parseFloat(data.surfaceSlabFinalDepth);
+  if (!side2 && isFinite(finalDepth) && finalDepth > 0) {
+    if (finalDepth > hl.low + 1e-9) {
+      printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Your dimensions will not be sufficient for this piece. The finished thickness you asked for (" + finalDepth.toFixed(2) + "mm) is above the slab's lowest measured point (" + hl.low.toFixed(2) + "mm) - the piece cannot finish thicker than the thinnest wood the set points give.</span>");
+      return;
+    }
+    floor = finalDepth;
+  }
   var levels = surfSlabLevels(hl.high, floor, depth);
   if (!levels.length) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>The six readings leave nothing to cut on this side (highest " + hl.high.toFixed(2) + "mm, target " + Math.max(floor, 0).toFixed(2) + "mm).</span>");
@@ -4567,16 +5209,44 @@ function createSlabFlattenGcode(data) {
   // set points do not give is refused, with the
   // counter-offer, and no job is built.
   var truePts = surfSlabTruePoints(pts, dia);
-  var surfModel = surfSlabSurfaceModel(truePts);
+  // SBL (v3.5.8, Dec 14 2026): AUTO-SQUARING, the
+  // raster half (Dennis's ruling, ~03:09-03:10 EST).
+  // The passes run PARALLEL TO THE FRONT EDGE: when
+  // the slab's front edge does not run along the
+  // machine's X, the whole generation -- territory,
+  // surface model, dimension-to -- is worked in the
+  // frame the front edge defines (rotated about the
+  // datum corner), and every emitted coordinate is
+  // rotated back into machine space. Z never
+  // rotates. A front edge that already runs along X
+  // takes the generation exactly as it stood --
+  // byte-identical.
+  var rotF = surfSlabDatumFrame(truePts);
+  var rot = null;
+  if (rotF && rotF.uW.y !== 0) {
+    rot = { ax: rotF.origin.x, ay: rotF.origin.y, c: -rotF.uW.x, s: -rotF.uW.y };
+  }
+  function rotToLocal(p) {
+    var dx = p.x - rot.ax, dy = p.y - rot.ay;
+    return { x: rot.ax + dx * rot.c + dy * rot.s, y: rot.ay - dx * rot.s + dy * rot.c, z: p.z };
+  }
+  function rotToMach(lx, ly) {
+    var dx = lx - rot.ax, dy = ly - rot.ay;
+    return [rot.ax + dx * rot.c - dy * rot.s, rot.ay + dx * rot.s + dy * rot.c];
+  }
+  var genPts = rot ? truePts.map(rotToLocal) : truePts;
+  var surfModel = surfSlabSurfaceModel(genPts);
   var quadInfo = null;
   var dimLine = "";
   var tgGen = (typeof surfSlabTargetsMm == "function") ? surfSlabTargetsMm() : { x: 0, y: 0 };
   if (tgGen && (tgGen.x > 0 || tgGen.y > 0)) {
-    var trGen = surfSlabTargetRect(truePts, tgGen.x, tgGen.y, dia);
+    var trGen = surfSlabTargetRect(genPts, tgGen.x, tgGen.y, dia);
     if (!trGen || trGen.refusal) {
       var askW = trGen ? trGen.askedW : tgGen.x, askL = trGen ? trGen.askedL : tgGen.y;
       var refMsg = "Your dimensions will not be sufficient for this piece. You asked for " + askW.toFixed(2) + "mm wide x " + askL.toFixed(2) + "mm deep, but the set points do not give that from true 0,0.";
-      if (trGen && trGen.best) {
+      if (trGen && trGen.best && trGen.best.maxRect) {
+        refMsg += " The max rectangular piece you can get from this blank is " + trGen.best.w.toFixed(2) + "mm wide x " + trGen.best.l.toFixed(2) + "mm deep - accept it on the review and its corner 1 becomes the new true 0,0, or measure again.";
+      } else if (trGen && trGen.best) {
         refMsg += " The best we can make this piece is " + trGen.best.w.toFixed(2) + "mm wide x " + trGen.best.l.toFixed(2) + "mm deep (keeping your " + trGen.best.kept + ") - accept the best size on the review, or measure again.";
       }
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>" + refMsg + "</span>");
@@ -4591,14 +5261,15 @@ function createSlabFlattenGcode(data) {
       if (tvGen[tvi].y > tMxY) { tMxY = tvGen[tvi].y; }
     }
     quadInfo = { verts: tvGen, raw: trGen.rect, fromCorners: true, minX: tMnX, maxX: tMxX, minY: tMnY, maxY: tMxY };
-    dimLine = "; Dimensioned to " + trGen.w.toFixed(2) + "mm wide x " + trGen.l.toFixed(2) + "mm deep from true 0,0 at X " + trGen.origin.x.toFixed(2) + ", Y " + trGen.origin.y.toFixed(2) + " - the dimensioned 0,0 is stored with the job\n";
+    var orgM = rot ? rotToMach(trGen.origin.x, trGen.origin.y) : [trGen.origin.x, trGen.origin.y];
+    dimLine = "; Dimensioned to " + trGen.w.toFixed(2) + "mm wide x " + trGen.l.toFixed(2) + "mm deep from true 0,0 at X " + orgM[0].toFixed(2) + ", Y " + orgM[1].toFixed(2) + " - the dimensioned 0,0 is stored with the job\n";
     try {
-      $("#surfaceSlabOriginX").val(surfFmt(surfSlabToDisp(trGen.origin.x), 3));
-      $("#surfaceSlabOriginY").val(surfFmt(surfSlabToDisp(trGen.origin.y), 3));
+      $("#surfaceSlabOriginX").val(surfFmt(surfSlabToDisp(orgM[0]), 3));
+      $("#surfaceSlabOriginY").val(surfFmt(surfSlabToDisp(orgM[1]), 3));
       surfFormSaveNow();
     } catch (dimStoreErr) {}
   } else {
-    quadInfo = surfSlabQuad(truePts, dia);
+    quadInfo = surfSlabQuad(genPts, dia);
   }
   var dirX = data.surfaceDirection !== "Y";
   var prim = dirX ? "X" : "Y";
@@ -4669,9 +5340,17 @@ function createSlabFlattenGcode(data) {
       for (var si = 0; si < segs.length; si++) {
         var segA = fwd ? segs[si][0] : segs[si][1];
         var segB = fwd ? segs[si][1] : segs[si][0];
-        passGcode += "G0 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + safeZ.toFixed(3) + " ; Move to start of stretch\n";
-        passGcode += "G1 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
-        passGcode += "G1 " + prim + segB.toFixed(3) + "\n";
+        if (rot) {
+          var mA = rotToMach(dirX ? segA : sPos, dirX ? sPos : segA);
+          var mB = rotToMach(dirX ? segB : sPos, dirX ? sPos : segB);
+          passGcode += "G0 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " Z" + safeZ.toFixed(3) + " ; Move to start of stretch\n";
+          passGcode += "G1 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
+          passGcode += "G1 X" + mB[0].toFixed(3) + " Y" + mB[1].toFixed(3) + "\n";
+        } else {
+          passGcode += "G0 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + safeZ.toFixed(3) + " ; Move to start of stretch\n";
+          passGcode += "G1 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
+          passGcode += "G1 " + prim + segB.toFixed(3) + "\n";
+        }
         passGcode += "G0 Z" + safeZ.toFixed(3) + " ; Stretch complete, lifting to safe height\n";
         stretches++;
         fwd = !fwd;
@@ -4687,10 +5366,11 @@ function createSlabFlattenGcode(data) {
     // that follows its real outline.
     gcode += "; Framing pass\n";
     var fv = quadInfo.verts;
-    gcode += "G0 X" + fv[0].x.toFixed(3) + " Y" + fv[0].y.toFixed(3) + " Z" + safeZ.toFixed(3) + "\n";
+    var fvM = rot ? fv.map(function(p) { var mm = rotToMach(p.x, p.y); return { x: mm[0], y: mm[1] }; }) : fv;
+    gcode += "G0 X" + fvM[0].x.toFixed(3) + " Y" + fvM[0].y.toFixed(3) + " Z" + safeZ.toFixed(3) + "\n";
     gcode += "G1 Z" + finalZ.toFixed(3) + "\n";
-    for (var fi = 1; fi <= fv.length; fi++) {
-      var fp = fv[fi % fv.length];
+    for (var fi = 1; fi <= fvM.length; fi++) {
+      var fp = fvM[fi % fvM.length];
       gcode += "G1 X" + fp.x.toFixed(3) + " Y" + fp.y.toFixed(3) + " Z" + finalZ.toFixed(3) + "\n";
     }
     gcode += "G0 Z" + safeZ.toFixed(3) + "\n";
@@ -4704,7 +5384,7 @@ function createSlabFlattenGcode(data) {
   editor.session.setValue(gcode);
   parseGcodeInWebWorker(gcode);
   loadedFileName = "Surfacing/Flattening Wizard Job";
-  printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-green'>Slab Flattening job loaded: " + levels.length + " pass(es) from the highest point (" + hl.high.toFixed(2) + "mm) down to " + (side2 ? "the finish height" : "the lowest point") + " (" + finalZ.toFixed(2) + "mm) - passes trimmed to the wood, no air carving. GCODE Loaded</span>");
+  printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-green'>Slab Flattening job loaded: " + levels.length + " pass(es) from the highest point (" + hl.high.toFixed(2) + "mm) down to " + (side2 ? "the finish height" : ((isFinite(finalDepth) && finalDepth > 0 && finalDepth < hl.low - 1e-9) ? "the finished thickness" : "the lowest point")) + " (" + finalZ.toFixed(2) + "mm) - passes trimmed to the wood, no air carving. GCODE Loaded</span>");
 
   if (typeof Metro !== "undefined" && Metro.dialog && Metro.dialog.create) {
     if (!side2) {
@@ -4794,7 +5474,8 @@ function surfToolSheetPieceData() {
     var tr = surfSlabTargetRect(truePts, isFinite(tgX) ? tgX : 0, isFinite(tgY) ? tgY : 0, dia);
     if (!tr || tr.refusal) {
       var bestTxt = "";
-      if (tr && tr.best) { bestTxt = " The best we can make this piece is " + (Math.round(tr.best.w / 25.4 * 100) / 100) + " in wide and " + (Math.round(tr.best.l / 25.4 * 100) / 100) + " in long."; }
+      if (tr && tr.best && tr.best.maxRect) { bestTxt = " The max rectangular piece you can get from this blank is " + (Math.round(tr.best.w / 25.4 * 100) / 100) + " in wide and " + (Math.round(tr.best.l / 25.4 * 100) / 100) + " in long."; }
+      else if (tr && tr.best) { bestTxt = " The best we can make this piece is " + (Math.round(tr.best.w / 25.4 * 100) / 100) + " in wide and " + (Math.round(tr.best.l / 25.4 * 100) / 100) + " in long."; }
       return { ok: false, reason: "The finished size set in the wizard will not fit this piece." + bestTxt + " Accept the best size in the wizard - or clear the size - and this sheet can be drawn." };
     }
     base.rect = tr.rect; base.origin = tr.origin; base.finW = tr.w; base.finL = tr.l; base.targetSet = true;
