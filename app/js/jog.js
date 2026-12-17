@@ -140,16 +140,24 @@ function sblReportDisplayUnits() {
 if (typeof socket !== 'undefined' && socket && socket.on) {
   socket.on('connect', function() {
     sblReportDisplayUnits();
+    // SBL v3.6.1: if the socket dropped mid-jog, the release was
+    // never delivered -- cancel the jog the moment we reconnect.
+    if (continuousJogRunning) {
+      cancelJog();
+    }
   });
 }
 
 function cancelJog() {
+  if (!continuousJogRunning) {
+    return;
+  }
+  continuousJogRunning = false;
   socket.emit('stop', {
     stop: false,
     jog: true,
     abort: false
   })
-  continuousJogRunning = false;
 }
 
 
@@ -207,6 +215,61 @@ $(document).ready(function() {
     }
   }).mouseleave(function(e) {
     safeToUpdateSliders = true;
+  });
+
+  // SBL v3.6.1: continuous-jog release safety net. The per-button
+  // mouseup/touchend handlers miss real releases: pointer released
+  // outside the window, touch interrupted (touchcancel), pointer
+  // capture lost, or the window losing focus mid-press. Any of
+  // those left the long $J move running to its full distance.
+  // These document/window-level handlers make ANY release or
+  // interruption cancel the jog. cancelJog() is guarded, so
+  // duplicate cancels are harmless.
+  $(document).on('pointerup pointercancel touchcancel', function(e) {
+    if (allowContinuousJog && continuousJogRunning) {
+      cancelJog();
+    }
+  });
+  $(window).on('blur', function(e) {
+    if (allowContinuousJog && continuousJogRunning) {
+      cancelJog();
+    }
+  });
+  document.addEventListener('mouseleave', function(e) {
+    if (allowContinuousJog && continuousJogRunning) {
+      cancelJog();
+    }
+  });
+
+  // SBL v3.6.1: Go to position (Dennis's spec): type X, Y, Z --
+  // any subset -- and the carriage travels to X first, then Y,
+  // then Z, one axis at a time in that order. Values are in the
+  // current display units; each move carries its units code.
+  $('#gotoBtn').on('click', function() {
+    if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; }
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ go to ] </span><span class='fg-red'>Not connected - the move was NOT sent. Connect first.</span>"); return; }
+    if (typeof laststatus === 'undefined' || !laststatus.comms || (laststatus.comms.runStatus != "Idle" && laststatus.comms.runStatus != "Door:0")) {
+      toastJogNotIdle();
+      return;
+    }
+    var units = (localStorage.getItem('unitsMode') == "mm") ? "G21" : "G20";
+    var axes = [
+      ['X', $('#gotoX').val()],
+      ['Y', $('#gotoY').val()],
+      ['Z', $('#gotoZ').val()]
+    ];
+    var sent = 0;
+    for (var i = 0; i < axes.length; i++) {
+      if (axes[i][1] === '' || axes[i][1] === null) { continue; }
+      var v = parseFloat(axes[i][1]);
+      if (isNaN(v)) { continue; }
+      socket.emit('runCommand', "G90 " + units + " G0 " + axes[i][0] + v + "\n");
+      sent++;
+    }
+    if (!sent) {
+      printLog("<span class='fg-red'>[ go to ] </span>Enter at least one of X, Y, Z first.");
+    }
+    document.activeElement.blur();
   });
 
   $("#xPosDro").click(function() {
@@ -550,7 +613,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.xM').on('touchend mouseup', function(ev) {
+  $('.xM').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -601,7 +664,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.xP').on('touchend mouseup', function(ev) {
+  $('.xP').on('touchend mouseup touchcancel', function(ev) {
     // console.log("xp up")
     ev.preventDefault();
     if (allowContinuousJog) {
@@ -654,7 +717,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.yM').on('touchend mouseup', function(ev) {
+  $('.yM').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -706,7 +769,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.yP').on('touchend mouseup', function(ev) {
+  $('.yP').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -758,7 +821,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.zM').on('touchend mouseup', function(ev) {
+  $('.zM').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -810,7 +873,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.zP').on('touchend mouseup', function(ev) {
+  $('.zP').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -862,7 +925,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.aM').on('touchend mouseup', function(ev) {
+  $('.aM').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()
@@ -914,7 +977,7 @@ $(document).ready(function() {
     $('#runNewProbeBtn').addClass("disabled")
     $('#confirmNewProbeBtn').removeClass("disabled")
   });
-  $('.aP').on('touchend mouseup', function(ev) {
+  $('.aP').on('touchend mouseup touchcancel', function(ev) {
     ev.preventDefault();
     if (allowContinuousJog) {
       cancelJog()

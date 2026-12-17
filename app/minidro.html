@@ -193,7 +193,7 @@
   <div class="row"><div class="axis">Y</div><div class="val" id="droY" title="Tap to type a go-to position">--.--</div><input class="gotoIn" id="gotoY" type="text" inputmode="decimal" autocomplete="off"/><div class="unit" id="unitY">mm</div></div>
   <div class="row"><div class="axis">Z</div><div class="val" id="droZ" title="Tap to type a go-to position">--.--</div><input class="gotoIn" id="gotoZ" type="text" inputmode="decimal" autocomplete="off"/><div class="unit" id="unitZ">mm</div></div>
 
-  <div id="jobLine"><span id="jobPct">--%</span><span id="jobTotal">total --</span><span id="jobEta">-- left</span></div>
+  <div id="jobLine"><span id="jobPct">--%</span><span id="jobTotal">-- elapsed</span><span id="jobEta">-- left</span></div>
   <div id="note"></div>
 
   <div id="pauseBox">
@@ -207,11 +207,14 @@
   </div>
 
   <!-- v3.6.0 (Dennis, Dec 14 2026): carriage jog on the Mini DRO --
-       steps .1/.01/.001 in or continuous; the same segmented
-       travel as the wizard jog, and still no Stop control. -->
+       steps 1/.1/.01/.001 in or continuous (the 1-inch step is
+       v3.6.2, Dennis Dec 17 2026: "I don't have an inch yet on
+       the program"); the same segmented travel as the wizard
+       jog, and still no Stop control. -->
   <div id="jogBox">
     <div id="jogLabel"><span>CARRIAGE JOG</span><span id="jogStepVal">0.01 in</span></div>
     <div id="jogSteps">
+      <button type="button" data-step="1">1</button>
       <button type="button" data-step="0.1">.1</button>
       <button type="button" data-step="0.01" class="sel">.01</button>
       <button type="button" data-step="0.001">.001</button>
@@ -278,9 +281,25 @@
     dot.className = 'on';
     note.className = '';
     note.textContent = '';
+    // SBL v3.6.2: if the link dropped mid-CONT-press, the
+    // release never reached the machine -- cancel the jog
+    // the moment we reconnect (the v3.6.1 jog.js standard).
+    if (jogWasHeldOnDrop) {
+      jogWasHeldOnDrop = false;
+      socket.emit('stop', { stop: false, jog: true, abort: false });
+    }
   });
   socket.on('disconnect', function() {
     dot.className = '';
+    // SBL v3.6.2: the link is down -- clear the CONT timer
+    // LOCALLY and remember the press was live. Do NOT call
+    // jogStop() here: its 'stop' emit would sit in the dead
+    // socket's buffer and flush out on reconnect, and the
+    // 90 ms interval must never fire into a dead socket.
+    if (jogTimer || jogHeld) {
+      jogWasHeldOnDrop = true;
+    }
+    jogStopLocal();
   });
 
   function fmtVal(v, units) {
@@ -294,21 +313,25 @@
   }
 
   function fmtTotal(ms) {
-    // The job's estimated TOTAL time: the pace estimate's
-    // elapsed + remaining, shown plainly next to the percent.
+    // SBL v3.6.2 (Dennis, Dec 17 2026): this span shows the
+    // job's ELAPSED time -- how long it has been running --
+    // next to the percent; the time left rides the ETA span
+    // beside it. (Before v3.6.2 it showed the estimated
+    // TOTAL, elapsed + remaining, which read as a second
+    // countdown and confused the line.)
     if (ms === null || ms === undefined || isNaN(ms)) {
-      return 'total --';
+      return '-- elapsed';
     }
     var totalSec = Math.round(ms / 1000);
     var h = Math.floor(totalSec / 3600);
     var m2 = Math.floor((totalSec % 3600) / 60);
     if (h > 0) {
-      return 'total ~' + h + 'h ' + ('0' + m2).slice(-2) + 'm';
+      return '~' + h + 'h ' + ('0' + m2).slice(-2) + 'm elapsed';
     }
     if (m2 > 0) {
-      return 'total ~' + m2 + 'm';
+      return '~' + m2 + 'm elapsed';
     }
-    return 'total ~<1m';
+    return '~<1m elapsed';
   }
 
   function fmtEta(ms) {
@@ -361,11 +384,11 @@
     var job = data.job ? data.job : null;
     if (job && job.active && job.total > 0) {
       jobPct.textContent = Math.round(job.percent) + '%';
-      jobTotal.textContent = fmtTotal(((job.elapsedMs || 0) + (job.etaMs || 0)) || null);
+      jobTotal.textContent = fmtTotal((job.elapsedMs || 0) || null);
       jobEta.textContent = fmtEta(job.etaMs);
     } else {
       jobPct.textContent = '--%';
-      jobTotal.textContent = 'total --';
+      jobTotal.textContent = '-- elapsed';
       jobEta.textContent = '-- left';
     }
     // The jog pad stands down while a job runs (v3.6.0).
@@ -563,7 +586,7 @@
   // engine, and there is still no Stop control here.
 
   // Carriage jog (v3.6.0, Dennis Dec 14 2026): step buttons
-  // .1/.01/.001 in, or CONT for continuous. A step press sends
+  // 1/.1/.01/.001 in, or CONT for continuous. A step press sends
   // one $J jog of exactly that step. Continuous repeats short
   // 25 mm segments on a 90 ms tick while the button is held --
   // the same segmented pattern the v3.6.0 wizard jog uses, so
@@ -579,6 +602,7 @@
   var jogCont = false;
   var jogTimer = null;
   var jogHeld = null;
+  var jogWasHeldOnDrop = false;
   var jobActiveNow = false;
 
   function jogLine(axis, sign, distMm) {
@@ -615,6 +639,32 @@
       socket.emit('stop', { stop: false, jog: true, abort: false });
     }
   }
+  // SBL v3.6.2: local-only stop for the socket-down path --
+  // clears the timer and the held press WITHOUT emitting
+  // into the dead socket (see the disconnect handler).
+  function jogStopLocal() {
+    if (jogTimer) { clearInterval(jogTimer); jogTimer = null; }
+    jogHeld = null;
+  }
+  // SBL v3.6.2 (CRITICAL -- the Dec 17 2026 spoilboard
+  // runaway): the CONT interval used to be stopped ONLY by
+  // the button's own pointerup / pointercancel /
+  // lostpointercapture. A release that escaped the button
+  // -- pointer let go outside the window, the window losing
+  // focus mid-press, the panel hidden mid-press -- left the
+  // 90 ms interval firing $J segments forever: Y ran ~15 in
+  // and Z plunged into the spoilboard in Dennis's session
+  // video. These window/document-level handlers make ANY
+  // release or interruption cancel the jog, matching the
+  // v3.6.1 main-window standard (jog.js). jogStop() is
+  // guarded, so duplicate cancels are harmless.
+  window.addEventListener('pointerup', jogStop);
+  window.addEventListener('pointercancel', jogStop);
+  window.addEventListener('blur', jogStop);
+  document.addEventListener('mouseleave', jogStop);
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) { jogStop(); }
+  });
   var jogStepBtns = document.querySelectorAll('#jogSteps button');
   for (var jsb = 0; jsb < jogStepBtns.length; jsb++) {
     jogStepBtns[jsb].addEventListener('click', function() {

@@ -1737,14 +1737,22 @@ function sblLockRender() {
   // alarmed. This runs after the stock bar setters on every
   // broadcast, so it always has the last word; the jog.js and
   // wizard guards (sblStartupLockActive) are the second layer.
-  $('.jogbtn').attr('disabled', true);
-  $('#runBtn').attr('disabled', true);
-  $('#runToolsBtn').attr('disabled', true);
-  $('#resumeBtn').attr('disabled', true);
-  $('#homeBtn').attr('disabled', true);
-  $('#chkSize').attr('disabled', true);
-  $('#grblProbeMenu').attr('disabled', true);
-  $('.macrobtn').addClass('disabled');
+  // SBL v3.6.2: every disable below also carries the
+  // sbl-gate-off marker, so the release (sblGateRender's
+  // free branch, which restores exactly the marked set) is
+  // symmetric with this lock. Before v3.6.2 these disables
+  // were unmarked and were only undone incidentally by the
+  // next setJogPanel broadcast -- after the Mini DRO was
+  // hidden the main window's step buttons could stay dead
+  // (Dennis, Dec 17 2026 session video, 04:35).
+  $('.jogbtn').attr('disabled', true).addClass('sbl-gate-off');
+  $('#runBtn').attr('disabled', true).addClass('sbl-gate-off');
+  $('#runToolsBtn').attr('disabled', true).addClass('sbl-gate-off');
+  $('#resumeBtn').attr('disabled', true).addClass('sbl-gate-off');
+  $('#homeBtn').attr('disabled', true).addClass('sbl-gate-off');
+  $('#chkSize').attr('disabled', true).addClass('sbl-gate-off');
+  $('#grblProbeMenu').attr('disabled', true).addClass('sbl-gate-off');
+  $('.macrobtn').addClass('disabled').addClass('sbl-gate-off');
   if (typeof sblGateRender == 'function') { sblGateRender(); } // SBL v3.5.5: the three gates render with the lock
 }
 
@@ -1889,13 +1897,16 @@ function msToTime(duration) {
 
 // E-Stop Job Resume — contributed by Dennis Schall (Struck by Lightning
 // Designs), https://github.com/struckbylightningpa-creator
-// Guided resume (websocket-v16, Restart Redesign, Dec 9 2026): three
-// short steps in one dialog — re-home, work zeros, pickup line — then a
-// single Resume button that stays put until the steps are confirmed.
+// Guided resume (websocket-v16, Restart Redesign, Dec 9 2026): five
+// short steps in one dialog — re-home, work zeros, find the line from
+// the piece, pickup line, stopping point — then a single Resume button
+// that stays put until the steps are confirmed. (The five-step order
+// is v3.6.2, Dennis Dec 17 2026: Find is Step 3 and sits ABOVE the
+// pickup line, because the found line fills the pickup in.)
 // The stop line is shown in an editable box (Dennis's spec): the
 // operator can type a different line number to choose the pickup point.
 // Going past the recorded stop point is no longer silently clamped: it
-// takes an explicit "I understand" override (see Step 3).
+// takes an explicit "I understand" override (see Step 4).
 function resumeInterruptedJob() {
   // Opening this dialog by hand means the operator is handling the
   // recovery themselves — suppress the startup prompt for this session.
@@ -2001,26 +2012,26 @@ function resumeInterruptedJob() {
   var guidedDialog = Metro.dialog.create({
     clsDialog: 'dark',
     title: "<i class='fas fa-history'></i> Resume interrupted job",
-    content: "<p><b>" + fileName + "</b> stopped at executed line <b>" + executed + "</b> of <b>" + total + "</b>. Three short steps, then one button:</p>" +
+    content: "<p><b>" + fileName + "</b> stopped at executed line <b>" + executed + "</b> of <b>" + total + "</b>. Five short steps, then one button:</p>" +
       domainBlock +
       assignBlock +
       "<div style='border: 2px solid #c0392b; padding: 8px; margin-bottom: 8px;'><b>Step 1 — Re-home the machine.</b> After a stop, reset or power loss the controller has lost its position; the pickup line on its own does not restore it. <button type='button' onclick='resumeGuidedHome()'>Home the machine now</button><br/>" +
       "<input type='checkbox' id='resumeStepHome' /> <label for='resumeStepHome'>The machine has been homed since the stop</label></div>" +
       "<div style='border: 2px solid #2980b9; padding: 8px; margin-bottom: 8px;'><b>Step 2 — Work zeros.</b> Your work zeros are saved in the controller — <b>do NOT re-zero</b>. Re-zero Z only if you changed the tool, and leave XY exactly as it was.<br/>" +
       "<input type='checkbox' id='resumeStepZeros' /> <label for='resumeStepZeros'>Understood — zeros untouched (Z re-zeroed only if I changed the tool)</label></div>" +
-      "<div style='border: 2px solid #27ae60; padding: 8px;'><b>Step 3 — Pickup line.</b><br/>" +
+      "<div style='border: 2px solid #16a085; padding: 8px; margin-bottom: 8px;'><b>Step 3 — Find the line from the piece.</b> Recorded stop point wrong or missing? Move the carriage by hand (or jog) until the tool sits where the cut visibly stopped on the piece, then let the program find the line for that spot — the line it finds fills in the pickup line in Step 4:" + findSourceNote + "<br/>" +
+      "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
+      "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
+      "<div style='border: 2px solid #27ae60; padding: 8px;'><b>Step 4 — Pickup line.</b><br/>" +
       "<label for='resumeLineInput'>Pick up from line:</label> " +
       "<input type='number' id='resumeLineInput' value='" + executed + "' min='1' step='1' style='width: 110px;' oninput='resumeGuidedLineChanged(" + executed + ")' /> " +
       "<small>(the recorded stop line — the job restarts <b>10 lines earlier</b> than the number entered, so the tool re-cuts a short overlap instead of leaving a gap at the seam; type a lower number to back up further)</small>" +
       "<p id='resumeOverrideBlock' style='display: none; border: 2px solid #e67e22; padding: 8px;'><b>&#9888; That line is past the recorded stop point (" + executed + ").</b> The tool has not cut there yet — starting there would skip uncut material.<br/>" +
       "<input type='checkbox' id='resumeOverrideCheck' /> <label for='resumeOverrideCheck'><b>I understand — start at my line anyway</b></label></p></div>" +
-      "<div style='border: 2px solid #8e44ad; padding: 8px; margin-top: 8px;'><b>Stopping point \u2014 check the pickup against the piece.</b><br/>" +
+      "<div style='border: 2px solid #8e44ad; padding: 8px; margin-top: 8px;'><b>Step 5 — Stopping point \u2014 check the pickup against the piece.</b><br/>" +
       "Approx. tool position at the line above: <b id='resumePointText'>\u2026</b><br/>" +
       "<button type='button' id='resumePointMoveBtn' onclick='resumeMoveToPoint()'>Lift Z, move X/Y to this point</button> " +
       "<small>Lifts Z to the file's safe height first, then moves <b>X, then Y</b> \u2014 axis by axis. Z is never lowered, so you can see whether this line matches where the cut stopped.</small></div>" +
-      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Recorded stop point wrong or missing?</b> Move the carriage by hand (or jog) until the tool sits where the cut visibly stopped on the piece, then let the program find the line for that spot:" + findSourceNote + "<br/>" +
-      "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
-      "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
       "<p>On resume, the tool re-enters at the <b>last safe retract</b> at or before the pickup line: spindle and feed are restored, Z lifts to the file's safe height, then it moves <b>X, then Y, then Z down</b> — axis by axis — and the program continues from there. If the pass ran a long way without lifting the tool, there may be no retract near the pickup; then it re-enters <b>the groove it already cut</b> at the pickup line instead, feeding Z down into the open groove rather than re-cutting the whole pass.</p>" +
       "<p id='resumeGuidedError' style='color: #e74c3c; font-weight: bold;'></p>",
     actions: [{
@@ -2416,17 +2427,17 @@ function showManualResumeDialog() {
       "<input type='checkbox' id='resumeStepHome' /> <label for='resumeStepHome'>The machine has been homed since the stop</label></div>" +
       "<div style='border: 2px solid #2980b9; padding: 8px; margin-bottom: 8px;'><b>Step 2 \u2014 Work zeros.</b> Your work zeros are saved in the controller \u2014 <b>do NOT re-zero</b>. Re-zero Z only if you changed the tool, and leave XY exactly as it was.<br/>" +
       "<input type='checkbox' id='resumeStepZeros' /> <label for='resumeStepZeros'>Understood \u2014 zeros untouched (Z re-zeroed only if I changed the tool)</label></div>" +
-      "<div style='border: 2px solid #27ae60; padding: 8px;'><b>Step 3 \u2014 Pickup line.</b> Type the line where the cut stopped, or find it from the tool position below.<br/>" +
+      "<div style='border: 2px solid #16a085; padding: 8px; margin-bottom: 8px;'><b>Step 3 \u2014 Find the line from the piece.</b> Move the carriage by hand (or jog) until the tool sits where the cut visibly stopped, then let the program find the line for that spot \u2014 the line it finds fills in the pickup line in Step 4:<br/><small>This search runs over the <b>loaded file</b> \u2014 the lines prepared from the copy you just confirmed.</small><br/>" +
+      "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
+      "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
+      "<div style='border: 2px solid #27ae60; padding: 8px;'><b>Step 4 \u2014 Pickup line.</b> Type the line where the cut stopped, or use the line found in Step 3.<br/>" +
       "<label for='resumeLineInput'>Pick up from line:</label> " +
       "<input type='number' id='resumeLineInput' min='1' step='1' style='width: 110px;' oninput='resumeManualLineChanged()' /> " +
       "<small>(the job restarts <b>10 lines earlier</b> than the number entered, so the tool re-cuts a short overlap instead of leaving a gap at the seam)</small></div>" +
-      "<div style='border: 2px solid #8e44ad; padding: 8px; margin-top: 8px;'><b>Stopping point \u2014 check the pickup against the piece.</b><br/>" +
+      "<div style='border: 2px solid #8e44ad; padding: 8px; margin-top: 8px;'><b>Step 5 \u2014 Stopping point \u2014 check the pickup against the piece.</b><br/>" +
       "Approx. tool position at the line above: <b id='resumePointText'>choose a line first</b><br/>" +
       "<button type='button' id='resumePointMoveBtn' onclick='resumeMoveToPoint()'>Lift Z, move X/Y to this point</button> " +
       "<small>Lifts Z to the file's safe height first, then moves <b>X, then Y</b> \u2014 axis by axis. Z is never lowered, so you can see whether this line matches where the cut stopped.</small></div>" +
-      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Find the line from the piece:</b> move the carriage by hand (or jog) until the tool sits where the cut visibly stopped, then let the program find the line for that spot:<br/><small>This search runs over the <b>loaded file</b> \u2014 the lines prepared from the copy you just confirmed.</small><br/>" +
-      "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
-      "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
       "<p>On resume, the tool re-enters at the <b>last safe retract</b> at or before the pickup line: spindle and feed are restored, Z lifts to the file's safe height, then it moves <b>X, then Y, then Z down</b> \u2014 axis by axis \u2014 and the program continues from there. If the pass ran a long way without lifting the tool, it re-enters <b>the groove it already cut</b> at the pickup line instead.</p>" +
       "<p id='resumeGuidedError' style='color: #e74c3c; font-weight: bold;'></p>",
     actions: [{
@@ -2443,7 +2454,7 @@ function showManualResumeDialog() {
           }
           var typed = parseInt($('#resumeLineInput').val(), 10);
           if (!err && (isNaN(typed) || typed < 1)) {
-            err = 'Step 3: enter the pickup line, or use "Find line from current position" and click a match.';
+            err = 'Step 4: enter the pickup line, or use "Find line from current position" in Step 3 and click a match.';
           }
           if (!err && total && typed > total) {
             err = 'That line is past the end of the file (' + total + ' lines).';

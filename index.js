@@ -541,8 +541,24 @@ function showMiniDroWindow() {
     return;
   }
   if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+    // SBL v3.6.2 (Dennis, Dec 17 2026 session video ~04:40):
+    // re-showing the hidden window could come back as an
+    // empty black window -- title bar only, no DRO content.
+    // Force the renderer back to life: reload it if it
+    // crashed, restore it if minimized, and re-assert its
+    // own bounds after show() so Windows repaints the whole
+    // window, content included.
+    if (miniDroWindow.webContents && miniDroWindow.webContents.isCrashed()) {
+      miniDroWindow.webContents.reload();
+    }
+    if (miniDroWindow.isMinimized()) {
+      miniDroWindow.restore();
+    }
     miniDroWindow.show();
     miniDroWindow.focus();
+    try {
+      miniDroWindow.setBounds(miniDroWindow.getBounds());
+    } catch (miniDroRepaintErr) {}
     return;
   }
   var savedBounds = miniDroLoadBounds();
@@ -555,6 +571,7 @@ function showMiniDroWindow() {
     alwaysOnTop: true,
     autoHideMenuBar: true,
     resizable: true,
+    show: false, // SBL v3.6.2: shown only on ready-to-show (see below) -- never a half-painted first frame
     title: 'SBL Mini DRO',
     icon: path.join(__dirname, 'app/img/sbl-logo.jpg'),
     backgroundColor: '#1e1e1e',
@@ -575,6 +592,15 @@ function showMiniDroWindow() {
   miniDroWindow.setMenu(null);
   miniDroWindow.setMenuBarVisibility(false);
   miniDroWindow.loadURL('http://localhost:' + config.webPort + '/minidro.html');
+  // SBL v3.6.2: the window is created hidden (show: false)
+  // and appears only once its content has rendered --
+  // the other half of the blank-black-window fix above.
+  miniDroWindow.once('ready-to-show', function() {
+    if (miniDroWindow && !miniDroWindow.isDestroyed()) {
+      miniDroWindow.show();
+      miniDroWindow.focus();
+    }
+  });
   miniDroWindow.on('moved', miniDroSaveBounds);
   miniDroWindow.on('resized', miniDroSaveBounds);
   miniDroWindow.on('close', function(miniDroCloseEvent) {
@@ -1357,7 +1383,21 @@ function resumeElapsedTotalMs(meta, now) {
     return 0;
   }
   var base = (typeof meta.elapsedBaseMs === 'number') ? meta.elapsedBaseMs : 0;
-  var live = (typeof meta.startedAt === 'number' && typeof now === 'number' && now > meta.startedAt) ? (now - meta.startedAt) : 0;
+  // SBL v3.6.2 hardening: a corrupt or legacy bank must not
+  // poison every later total (or the Shop Overhead price
+  // that rides it). A negative base counts as zero, and the
+  // accumulated base is capped at 31 days -- no real job
+  // segment chain runs longer; anything past that is bad
+  // data, not carve time. The live segment counts only
+  // from a real (positive) segment start.
+  if (!(base > 0)) {
+    base = 0;
+  }
+  var SBL_ELAPSED_BASE_CEILING_MS = 31 * 24 * 3600000;
+  if (base > SBL_ELAPSED_BASE_CEILING_MS) {
+    base = SBL_ELAPSED_BASE_CEILING_MS;
+  }
+  var live = (typeof meta.startedAt === 'number' && meta.startedAt > 0 && typeof now === 'number' && now > meta.startedAt) ? (now - meta.startedAt) : 0;
   return base + live;
 }
 
@@ -6018,8 +6058,22 @@ function send1Q() {
         // -- its run time at the Shop Overhead rates --
         // rides the completion and lands in the job log
         // entry: the job record carries its cost.
-        var sblJobMs = (typeof totalElapsedMs === 'number' && totalElapsedMs > 0) ? totalElapsedMs : (new Date().getTime() - jobStartTime);
-        var sblJobCost = sblOverheadCostFor(sblJobMs, sblOverheadRates());
+        // SBL v3.6.2: price ONLY from a real job clock. The
+        // v3.6.0 fallback (now - jobStartTime) exploded on
+        // non-job queue drains: with no resume meta the
+        // total is null and jobStartTime is false, so the
+        // subtraction yielded the full epoch in ms --
+        // ~499,300 hours -- and the console printed a
+        // $317,029.93 electric cost (Dennis, Dec 17 2026).
+        // No real clock, no cost: the completion and the
+        // job log simply carry none.
+        var sblJobMs = null;
+        if (typeof totalElapsedMs === 'number' && totalElapsedMs > 0) {
+          sblJobMs = totalElapsedMs;
+        } else if (typeof jobStartTime === 'number' && jobStartTime > 0) {
+          sblJobMs = new Date().getTime() - jobStartTime;
+        }
+        var sblJobCost = (sblJobMs !== null && sblJobMs > 0) ? sblOverheadCostFor(sblJobMs, sblOverheadRates()) : null;
         var data = {
           completed: true,
           failed: false,
@@ -6038,7 +6092,7 @@ function send1Q() {
             total: resumeJobMeta.total,
             executed: resumeJobMeta.total,
             elapsedMs: totalElapsedMs,
-            electricCostUsd: sblJobCost.usd
+            electricCostUsd: sblJobCost ? sblJobCost.usd : null
           });
         }
         projectsNoteStepOutcome('finished', totalElapsedMs);
