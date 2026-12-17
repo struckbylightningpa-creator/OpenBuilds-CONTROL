@@ -210,6 +210,12 @@ $(document).ready(function() {
   });
 
   $("#xPosDro").click(function() {
+    // SBL (jog-v5, v3.6.0 amend 7): before the first
+    // status frame there is no position to edit, and
+    // the reads below threw on the missing machine
+    // (audit A BUG-1 family, pinned by the rig).
+    // Stay put until a reading exists.
+    if (typeof laststatus === "undefined" || !laststatus || !laststatus.machine || !laststatus.machine.position) { return; }
     $("#xPos").hide()
     $("#xPosDro").addClass("drop-shadow");
     if (unit == "mm") {
@@ -253,6 +259,12 @@ $(document).ready(function() {
   });
 
   $("#yPosDro").click(function() {
+    // SBL (jog-v5, v3.6.0 amend 7): before the first
+    // status frame there is no position to edit, and
+    // the reads below threw on the missing machine
+    // (audit A BUG-1 family, pinned by the rig).
+    // Stay put until a reading exists.
+    if (typeof laststatus === "undefined" || !laststatus || !laststatus.machine || !laststatus.machine.position) { return; }
     $("#yPos").hide()
     $("#yPosDro").addClass("drop-shadow");
     if (unit == "mm") {
@@ -294,6 +306,12 @@ $(document).ready(function() {
   });
 
   $("#zPosDro").click(function() {
+    // SBL (jog-v5, v3.6.0 amend 7): before the first
+    // status frame there is no position to edit, and
+    // the reads below threw on the missing machine
+    // (audit A BUG-1 family, pinned by the rig).
+    // Stay put until a reading exists.
+    if (typeof laststatus === "undefined" || !laststatus || !laststatus.machine || !laststatus.machine.position) { return; }
     $("#zPos").hide()
     $("#zPosDro").addClass("drop-shadow");
     if (unit == "mm") {
@@ -337,6 +355,12 @@ $(document).ready(function() {
 
   // A Axis DRO entry
   $("#aPosDro").click(function() {
+    // SBL (jog-v5, v3.6.0 amend 7): before the first
+    // status frame there is no position to edit, and
+    // the reads below threw on the missing machine
+    // (audit A BUG-1 family, pinned by the rig).
+    // Stay put until a reading exists.
+    if (typeof laststatus === "undefined" || !laststatus || !laststatus.machine || !laststatus.machine.position) { return; }
     $("#aPos").hide()
     $("#aPosDro").addClass("drop-shadow");
     $("#aPosInput").show().focus().val(laststatus.machine.position.work.a)
@@ -483,6 +507,7 @@ $(document).ready(function() {
   $('.xM').on('touchstart mousedown', function(ev) {
     //console.log(ev)
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) {
       return
     }
@@ -535,6 +560,7 @@ $(document).ready(function() {
   $('.xP').on('touchstart mousedown', function(ev) {
     // console.log("xp down")
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) {
       return
     }
@@ -585,6 +611,7 @@ $(document).ready(function() {
 
   $('.yM').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -636,6 +663,7 @@ $(document).ready(function() {
 
   $('.yP').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -687,6 +715,7 @@ $(document).ready(function() {
 
   $('.zM').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -738,6 +767,7 @@ $(document).ready(function() {
 
   $('.zP').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -789,6 +819,7 @@ $(document).ready(function() {
 
   $('.aM').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -840,6 +871,7 @@ $(document).ready(function() {
 
   $('.aP').on('touchstart mousedown', function(ev) {
     if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock -- no jogging until Unlock & Home completes
+    if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
     if (ev.which > 1) { // Ignore middle and right click
       return
     }
@@ -898,7 +930,12 @@ $(document).ready(function() {
     var bbox2 = new THREE.Box3().setFromObject(object);
     console.log('bbox for Draw Bounding Box: ' + object + ' Min X: ', (bbox2.min.x), '  Max X:', (bbox2.max.x), 'Min Y: ', (bbox2.min.y), '  Max Y:', (bbox2.max.y));
     var feedrate = 5000
-    if (laststatus.machine.firmware.type === 'grbl') {
+    // SBL (jog-v5, v3.6.0 amend 7): the same guard as
+    // the DRO editors above -- no status frame yet
+    // means no firmware type to branch on (audit A
+    // BUG-1 family); the non-grbl moves below are
+    // the default path.
+    if (typeof laststatus !== "undefined" && laststatus && laststatus.machine && laststatus.machine.firmware && laststatus.machine.firmware.type === 'grbl') {
       var moves = `
         $J=G90G21X` + (bbox2.min.x).toFixed(3) + ` Y` + (bbox2.min.y).toFixed(3) + ` F` + feedrate + `\n
         $J=G90G21X` + (bbox2.max.x).toFixed(3) + ` Y` + (bbox2.min.y).toFixed(3) + ` F` + feedrate + `\n
@@ -1021,6 +1058,7 @@ function changeStepSize(dir) {
 
 function jog(dir, dist, feed = null) {
   if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock
+  if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
   if (feed) {
     socket.emit('jog', dir + ',' + dist + ',' + feed);
   } else {
@@ -1030,6 +1068,7 @@ function jog(dir, dist, feed = null) {
 
 function jogXY(xincrement, yincrement, feed = null) {
   if (typeof sblStartupLockActive === 'function' && sblStartupLockActive()) { return; } // SBL v3.1.9: startup alarm lock
+  if (typeof sblSocketUp === 'function' && !sblSocketUp()) { printLog("<span class='fg-red'>[ jog ] </span><span class='fg-red'>Not connected - the jog was NOT sent. Connect first, then jog.</span>"); return; } // SBL v3.6.0 amend 14: backend-loss refusal (audit A-BUG-6)
   var data = {
     x: xincrement,
     y: yincrement,

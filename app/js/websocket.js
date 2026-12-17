@@ -142,6 +142,10 @@ function initSocket() {
 
   socket.on('connect', function() {
     $("#websocketstatus").html("Connected")
+    // SBL (v3.6.0): program start is one of the two
+    // moments the brush warning may speak -- ask for
+    // the brush state as a check on every connect.
+    try { socket.emit('sblBrushGet', { check: true }); } catch (eBrushConn) {}
   });
 
   socket.on('interfaceDrive', function(data) {
@@ -306,6 +310,41 @@ function initSocket() {
     showGrbl(true, data)
   });
 
+  socket.on('sblOverhead', function(rates) {
+    // The server's Shop Overhead table (its answer to a
+    // Get, or the broadcast of a Save): main.js mirrors
+    // it -- it is the copy that prices jobs.
+    if (typeof sblOverheadReceive == 'function') {
+      try { sblOverheadReceive(rates); } catch (eOhRecv) {}
+    }
+  });
+
+  socket.on('sblBrush', function(st) {
+    // SBL (v3.6.0): the server's brush maintenance
+    // state (its answer to a Get, or the broadcast of
+    // a logged change or a saved limit): main.js
+    // mirrors it, refills an open Brush dialog, and
+    // runs the over-limit warning on the answers that
+    // were asked as checks.
+    if (typeof sblBrushReceive == 'function') {
+      try { sblBrushReceive(st); } catch (eBrushRecv) {}
+    }
+  });
+
+  socket.on('sblPauseRetractFailed', function(info) {
+    // SBL (v3.6.0): the pause retract could not put Z
+    // back at the paused depth, so the server REFUSED
+    // the resume -- said where Dennis cannot miss it.
+    var rz = (info && typeof info.recordedZ === 'number') ? info.recordedZ.toFixed(2) : '?';
+    var cz = (info && typeof info.currentZ === 'number') ? info.currentZ.toFixed(2) : '?';
+    Metro.dialog.create({
+      clsDialog: 'dark',
+      title: "<i class='fas fa-exclamation-triangle'></i> Resume refused - Z is not back",
+      content: "<p style='font-size: 1.1em;'>The job is <b>still paused</b>. The pause had lifted Z clear, and the program could not confirm Z back at the exact paused depth (recorded " + rz + " mm, now reading " + cz + " mm), so it did <b>not</b> resume - resuming at the wrong depth would cut wrong.</p><p>Jog Z back to the recorded depth by hand, then press Resume again. Or stop the job and use Resume Job, which re-finds the cut by position.</p>",
+      actions: [{ caption: "I understand", cls: "js-dialog-close", onclick: function() {} }]
+    });
+  });
+
   socket.on("jobComplete", function(data) {
 
     // SBL v3.0 (design section 6.1): the rendering auto-suspend lifts
@@ -323,6 +362,14 @@ function initSocket() {
       $('#timeRemaining').html("STOPPED (alarm)");
       lastJobStartTime = false;
       return;
+    }
+
+    // SBL (v3.6.0): the job-complete landing -- main.js
+    // puts the finished job's electric cost on the log
+    // and the Auto-Run Queue advances (or stops for its
+    // tool change). Every non-interrupted end lands here.
+    if (typeof sblOnJobComplete == 'function') {
+      try { sblOnJobComplete(data); } catch (eJobHook) {}
     }
 
     // Jobstats.js
@@ -472,18 +519,51 @@ function initSocket() {
       results.innerHTML = 'Lookup failed' + (data && data.error ? ': ' + data.error : '') + '.';
       return;
     }
+    // Amend 20 (v3.6.0): the answer names WHICH lines were
+    // searched -- the recorded run's (bank) or the loaded
+    // file's (manual) -- because the old silence on that
+    // point is half of what confused Dennis on Dec 15
+    // 2026 ("why is MY file not finding these
+    // coordinates?" -- the search was never over his
+    // editor file). The dead-end wording is retired: a
+    // stop in the middle of a move now comes back as an
+    // on-this-line match with its distance, and the
+    // worst case offers the closest line end WITH its
+    // distance instead of advice about cut rows.
+    // Amend 21 (v3.6.0): the answer names the FILE
+    // as well as the source kind -- the loaded
+    // file's name on a manual search, the recorded
+    // run's file name on a bank search.
+    var srcNote = (data.source === 'manual') ?
+      "Searched the loaded file's lines" + (data.fileName ? " (<b>" + data.fileName + "</b>)" : "") + " \u2014 the copy you confirmed." :
+      "Searched the recorded run's lines" + (data.fileName ? " (<b>" + data.fileName + "</b>)" : "") + " \u2014 not the file loaded in the editor.";
     if (!data.candidates || !data.candidates.length) {
-      results.innerHTML = 'No line in this file ends at that position. Nudge the tool to the end of a cut row and try again.';
+      results.innerHTML = srcNote + '<br/>No cutting line in those lines passes near that position. Check the tool really sits on the cut, then try again \u2014 or type the pickup line above.';
       return;
     }
-    var unitWord = '';
-    var html = 'Best matches — click one to use it as the pickup line:<br/>';
+    var firstMatch = data.candidates[0].match;
+    var html = srcNote + '<br/>';
+    if (firstMatch === 'nearest') {
+      html += 'No line ends at that position, and no line passes right by it. This is the closest line end \u2014 use it only if it matches the cut on the piece:<br/>';
+    } else if (firstMatch === 'segment') {
+      html += 'Your tool is sitting on a line \u2014 click it to use it as the pickup line:<br/>';
+    } else {
+      html += 'Best matches \u2014 click one to use it as the pickup line:<br/>';
+    }
     for (var i = 0; i < data.candidates.length; i++) {
       var c = data.candidates[i];
-      html += "<button type='button' style='margin: 2px 0;' onclick='resumePickFoundLine(" + c.line + ")'>Line " + c.line + "</button> X " + resumePointFmt(c.x) + " &nbsp;Y " + resumePointFmt(c.y) + " &nbsp;Z " + resumePointFmt(c.z) + "<br/>";
+      var uw = (c.units === 20) ? 'in' : 'mm';
+      html += "<button type='button' style='margin: 2px 0;' onclick='resumePickFoundLine(" + c.line + ")'>Line " + c.line + "</button> X " + resumePointFmt(c.x) + " &nbsp;Y " + resumePointFmt(c.y) + " &nbsp;Z " + resumePointFmt(c.z);
+      if (c.match === 'segment') {
+        html += " \u2014 on this line (it passes within " + resumePointFmt(c.dist) + ' ' + uw + ' of your spot)';
+      } else if (c.match === 'nearest') {
+        html += " \u2014 closest line end, " + resumePointFmt(c.dist) + ' ' + uw + ' from your spot';
+      }
+      html += '<br/>';
     }
     results.innerHTML = html;
   });
+
 
   socket.on("queueCount", function(data) {
     // calc percentage
@@ -605,7 +685,7 @@ function initSocket() {
           caption: "Clear Alarm",
           cls: "js-dialog-close alert closeAlarmBtn",
           onclick: function() {
-            socket.emit('clearAlarm', 2)
+            sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm');
           }
         },
         {
@@ -645,7 +725,7 @@ function initSocket() {
         caption: "OK",
         cls: "js-dialog-close alert closeErrorBtn",
         onclick: function() {
-          socket.emit('clearAlarm', 2)
+          sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm');
         }
       }]
     });
@@ -1039,6 +1119,7 @@ function initSocket() {
     setJogPanel(status.comms.connectionStatus, status)
     setConsole(status.comms.connectionStatus, status)
     sblLockOnStatus(status); // SBL v3.1.9: the startup alarm lock -- runs after the stock bar setters so its gating has the last word
+    sblAlarmOnStatus(status); // SBL v3.6.0: the in-app alarm recovery bar
     if (status.comms.connectionStatus != 5) {
       bellstate = false
     };
@@ -1230,6 +1311,16 @@ function initSocket() {
 
 function scanNetwork() {
 
+  // SBL (v3.6.0 amend 6): before the first status
+  // frame there is no driver address to seed the
+  // scan range from, and the unguarded read below
+  // threw and opened nothing (audit A BUG-2).
+  // Refuse out loud instead -- refusals are said,
+  // never silent.
+  if (typeof laststatus == "undefined" || !laststatus || !laststatus.driver || !laststatus.driver.ipaddress) {
+    printLog("<span class='fg-red'>[ Network Scan ] </span><span class='fg-red'>Not connected - connect first, then scan.</span>");
+    return;
+  }
   var currentIp = laststatus.driver.ipaddress.split(".")
   var scanTemplate = `
   <div class="row mt-2">
@@ -1435,6 +1526,42 @@ function populatePortsMenu() {
 //       homing fails (Alarm again mid-cycle), the lock and the
 //       blinking return with the reason on the banner.
 // =====================================================================
+
+function sblAlarmUnlock(method) {
+  // The recovery bar's two ways out -- both are the
+  // server's own sanctioned clearAlarm paths: 1 is $X
+  // only (the lockout clears; the job stays banked and
+  // resumable), 2 is the ribbon's heavy reset (lockout
+  // cleared and the queue emptied).
+  sblEmitOrRefuse('clearAlarm', method == 2 ? 2 : 1, 'Clear Alarm');
+}
+
+function sblAlarmOnStatus(status) {
+  // SBL (v3.6.0, Dec 15 2026): IN-APP ALARM RECOVERY.
+  // The Dec 14 test hit alarms (probe / limit) with no
+  // guided way back inside the program. A mid-session
+  // alarm -- connectionStatus 5 with the alarm's own
+  // words on record -- raises the recovery bar with
+  // those words and the two ways out. The startup lock
+  // bar owns the screen while the startup lock is
+  // engaged, so this bar stands down then; and it hides
+  // the moment the alarm clears.
+  var bar = document.getElementById('sblAlarmBar');
+  if (!bar) { return; }
+  var cs = (status && status.comms) ? status.comms.connectionStatus : 0;
+  var alarmText = (status && status.comms && status.comms.alarm) ? String(status.comms.alarm) : '';
+  var lockUp = (typeof sblStartupLockActive == 'function') ? sblStartupLockActive() : false;
+  if (cs == 5 && alarmText && !lockUp) {
+    var reason = document.getElementById('sblAlarmReason');
+    if (reason) {
+      reason.textContent = 'The machine stopped on an alarm: ' + alarmText + '. Unlock only keeps your job banked for Resume Job; unlocking and emptying the queue throws the job away. If the alarm cost the machine its position, home it before carving again.';
+    }
+    bar.style.display = 'block';
+  } else {
+    bar.style.display = 'none';
+  }
+}
+
 var sblLock = {
   engaged: false,   // the program lock itself
   phase: 'free',    // free | locked | unlocking | homing
@@ -1674,13 +1801,56 @@ function sblGateRender() {
 }
 // --- SBL Three gates (websocket-v23, v3.5.5, Dec 13 2026) END -----
 
+// --- SBL Backend-loss refusals (websocket-v24, v3.6.0 amend 14) BEGIN ---
+// Dennis, Dec 15 2026 ~17:43 EST: "Build the backend-loss
+// handling before publishing" -- ruled against the audit's
+// no-change recommendation (report section 3, family
+// B-F1). One signal everywhere: the socket.io client's own
+// connected flag. With the backend up, every path below
+// emits exactly as it always did; with it down, the press
+// refuses OUT LOUD instead of vanishing into a dead socket.
+function sblSocketUp() {
+  return (typeof socket !== 'undefined' && !!socket && socket.connected === true);
+}
+
+function sblEmitOrRefuse(eventName, data, label) {
+  if (!sblSocketUp()) {
+    printLog("<span class='fg-red'>[ " + label + " ] </span><span class='fg-red'>Not connected - " + label + " was NOT sent. Connect first.</span>");
+    return false;
+  }
+  if (data === undefined) {
+    socket.emit(eventName);
+  } else {
+    socket.emit(eventName, data);
+  }
+  return true;
+}
+// --- SBL Backend-loss refusals (websocket-v24, v3.6.0 amend 14) END -----
+
 function sendGcode(gcode) {
   if (gcode) {
+    // SBL (v3.6.0 amend 14): the sendGcode family -- DRO
+    // zeros, WCS picks, goto/set predefined, Tool On/Off,
+    // the console command send -- was one bare emit, all
+    // silent with the backend down (audit A-BUG-5). One
+    // gate here refuses out loud for all of them.
+    if (!sblSocketUp()) {
+      printLog("<span class='fg-red'>[ Command ] </span><span class='fg-red'>Not connected - that command was NOT sent. Connect first.</span>");
+      return;
+    }
     socket.emit('runCommand', gcode);
   }
 }
 
 function feedOverride(step) {
+  // SBL (v3.6.0 amend 14): refuse out loud when the
+  // backend is down, and do NOT move the slider -- the
+  // panel never shows an override that was not sent
+  // (audit A-BUG-6).
+  if (!sblSocketUp()) {
+    printLog("<span class='fg-red'>[ Feed Override ] </span><span class='fg-red'>Not connected - the feed override was NOT sent. Connect first.</span>");
+    return;
+  }
   if (socket) {
     socket.emit('feedOverride', step);
     $('#fro').data('slider').buff(((step - 10) * 100) / (200 - 10))
@@ -1688,6 +1858,12 @@ function feedOverride(step) {
 }
 
 function spindleOverride(step) {
+  // SBL (v3.6.0 amend 14): the spindle twin of the feed
+  // override gate above -- refuse out loud, slider stays.
+  if (!sblSocketUp()) {
+    printLog("<span class='fg-red'>[ Spindle Override ] </span><span class='fg-red'>Not connected - the spindle override was NOT sent. Connect first.</span>");
+    return;
+  }
   if (socket) {
     socket.emit('spindleOverride', step);
     $('#tro').data('slider').buff(((step - 10) * 100) / (200 - 10))
@@ -1794,6 +1970,34 @@ function resumeInterruptedJob() {
   } else if (comms.resumeLineDomain === 'file') {
     domainBlock = "<p><small>Line numbers above are lines of the original file.</small></p>";
   }
+  // Amend 20 (v3.6.0): the find searches the RECORDED
+  // run's lines, never the file sitting in the editor --
+  // the dialog says so in plain words, and says plainly
+  // when the editor's file is NOT the recorded run's
+  // file (a different name, or the same name at a
+  // different size -- the re-save-after-the-stop case
+  // from Dennis's Dec 15 2026 session).
+  var findSourceNote = "<br/><small>This search runs over the <b>recorded run's lines</b> for <b>" + fileName + "</b> \u2014 <b>not</b> the file loaded in the editor.</small>";
+  var loadedSizeNow = 0;
+  try {
+    loadedSizeNow = (typeof loadedFileSize !== 'undefined' && loadedFileSize) ? loadedFileSize : 0;
+  } catch (loadedSizeErr) {}
+  // Amend 21 (v3.6.0): a differing editor file is
+  // no longer a note-only dead end. G-code is
+  // G-code (Dennis, Dec 16 2026): the button below
+  // prepares the LOADED copy and the find runs over
+  // ITS lines, and the pickup is built from the
+  // line found there -- the manual resume's plan,
+  // the same buildResumePlan restart. The bank
+  // stays what it always was: a memory aid, not
+  // the source of truth. When the files match,
+  // nothing changes -- the recorded search above
+  // is the whole story.
+  if (loadedNow && normName(loadedNow) !== normName(cleanBankName)) {
+    findSourceNote += "<br/><small><b>Note:</b> the editor now holds <b>" + loadedNow + "</b>, a different file than the recorded run's. To find the pickup in <b>that</b> file instead: <button type='button' onclick='resumeSearchLoadedFile()'>Search the loaded file</button></small>";
+  } else if (loadedNow && bankSizeKnown && loadedSizeNow > 0 && Math.abs(loadedSizeNow - comms.resumeFileSize) > 2) {
+    findSourceNote += "<br/><small><b>Note:</b> the editor's copy of this file is a different size than the recorded run's \u2014 it was likely re-saved or regenerated since the stop, so its lines may not match the recorded ones. To search the copy in the editor instead: <button type='button' onclick='resumeSearchLoadedFile()'>Search the loaded file</button></small>";
+  }
   var guidedDialog = Metro.dialog.create({
     clsDialog: 'dark',
     title: "<i class='fas fa-history'></i> Resume interrupted job",
@@ -1814,7 +2018,7 @@ function resumeInterruptedJob() {
       "Approx. tool position at the line above: <b id='resumePointText'>\u2026</b><br/>" +
       "<button type='button' id='resumePointMoveBtn' onclick='resumeMoveToPoint()'>Lift Z, move X/Y to this point</button> " +
       "<small>Lifts Z to the file's safe height first, then moves <b>X, then Y</b> \u2014 axis by axis. Z is never lowered, so you can see whether this line matches where the cut stopped.</small></div>" +
-      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Recorded stop point wrong or missing?</b> Move the carriage by hand (or jog) until the tool sits where the cut visibly stopped on the piece, then let the program find the line for that spot:<br/>" +
+      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Recorded stop point wrong or missing?</b> Move the carriage by hand (or jog) until the tool sits where the cut visibly stopped on the piece, then let the program find the line for that spot:" + findSourceNote + "<br/>" +
       "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
       "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
       "<p>On resume, the tool re-enters at the <b>last safe retract</b> at or before the pickup line: spindle and feed are restored, Z lifts to the file's safe height, then it moves <b>X, then Y, then Z down</b> — axis by axis — and the program continues from there. If the pass ran a long way without lifting the tool, there may be no retract near the pickup; then it re-enters <b>the groove it already cut</b> at the pickup line instead, feeding Z down into the open groove rather than re-cutting the whole pass.</p>" +
@@ -1884,6 +2088,7 @@ function resumeInterruptedJob() {
       }
     ]
   });
+  resumeGuidedDialogEl = guidedDialog;
   setTimeout(function() {
     resumePointLineChanged();
   }, 50);
@@ -2025,7 +2230,7 @@ function resumeFindLineFromPosition() {
     return;
   }
   if (results) {
-    results.innerHTML = 'Searching the file for work position X ' + pos.x.toFixed(2) + ' &nbsp;Y ' + pos.y.toFixed(2) + ' &nbsp;Z ' + pos.z.toFixed(2) + ' (mm) &hellip;';
+    results.innerHTML = (resumeDialogSource === 'manual' ? "Searching the loaded file's lines" + ((resumeManualMeta && resumeManualMeta.fileName) ? " (" + resumeManualMeta.fileName + ")" : "") : "Searching the recorded run's lines (not the file in the editor)") + ' for work position X ' + pos.x.toFixed(2) + ' &nbsp;Y ' + pos.y.toFixed(2) + ' &nbsp;Z ' + pos.z.toFixed(2) + ' (mm) &hellip;';
   }
   socket.emit('resumeFindLine', {
     x: pos.x,
@@ -2055,6 +2260,31 @@ var resumePromptDismissed = false; // "Not now" — this page session only
 var resumeGuidedPendingKey = null; // shelved bank promoted from the prompt
 
 var resumeGuardBypass = false; // set by the wrong-file warning's "resume anyway"
+var resumeGuidedDialogEl = null; // the open guided dialog (amend 21), so the loaded-file search can close it first
+
+// Amend 21 (v3.6.0): the guided dialog's "Search the
+// loaded file" door. The editor holds a file that is
+// NOT the recorded run's (a different name, or the
+// same name re-saved at a different size): prepare
+// that loaded copy and continue in the manual
+// dialog, whose find searches the LOADED file's
+// lines and whose pickup is built from the line
+// found there. The guided dialog closes first --
+// the two dialogs share element ids (resumeLineInput
+// and friends), and the manual one must own them.
+function resumeSearchLoadedFile() {
+  var name = '';
+  try {
+    name = (typeof loadedFileName !== 'undefined' && loadedFileName) ? String(loadedFileName) : '';
+  } catch (loadedNameErr2) {}
+  if (resumeGuidedDialogEl) {
+    try {
+      Metro.dialog.close(resumeGuidedDialogEl);
+    } catch (closeErr) {}
+    resumeGuidedDialogEl = null;
+  }
+  prepareManualResume(name);
+}
 
 // Warning 1: Resume Job opened but the program has NO recorded stop
 // (Dennis, Dec 9 2026: "hey we didn't record this — are you sure this
@@ -2194,7 +2424,7 @@ function showManualResumeDialog() {
       "Approx. tool position at the line above: <b id='resumePointText'>choose a line first</b><br/>" +
       "<button type='button' id='resumePointMoveBtn' onclick='resumeMoveToPoint()'>Lift Z, move X/Y to this point</button> " +
       "<small>Lifts Z to the file's safe height first, then moves <b>X, then Y</b> \u2014 axis by axis. Z is never lowered, so you can see whether this line matches where the cut stopped.</small></div>" +
-      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Find the line from the piece:</b> move the carriage by hand (or jog) until the tool sits where the cut visibly stopped, then let the program find the line for that spot:<br/>" +
+      "<div style='border: 2px solid #16a085; padding: 8px; margin-top: 8px;'><b>Find the line from the piece:</b> move the carriage by hand (or jog) until the tool sits where the cut visibly stopped, then let the program find the line for that spot:<br/><small>This search runs over the <b>loaded file</b> \u2014 the lines prepared from the copy you just confirmed.</small><br/>" +
       "<button type='button' onclick='resumeFindLineFromPosition()'>Find line from current position</button>" +
       "<div id='resumeFindResults' style='margin-top: 6px;'></div></div>" +
       "<p>On resume, the tool re-enters at the <b>last safe retract</b> at or before the pickup line: spindle and feed are restored, Z lifts to the file's safe height, then it moves <b>X, then Y, then Z down</b> \u2014 axis by axis \u2014 and the program continues from there. If the pass ran a long way without lifting the tool, it re-enters <b>the groove it already cut</b> at the pickup line instead.</p>" +
@@ -2250,18 +2480,32 @@ function resumeManualLineChanged() {
 // one loaded now (Dennis, Dec 9 2026: "are you sure this is the file
 // and this is the line?").
 function showWrongFileWarning(loadedNow, bankName, executed, total, comms) {
-  Metro.dialog.create({
+  var wrongFileDialog = Metro.dialog.create({
     clsDialog: 'dark',
     title: "<i class='fas fa-exclamation-triangle'></i> Different file",
     content: "<p style='font-size: 1.1em;'>The recorded stop belongs to <b>" + bankName + "</b> — stopped at line <b>" + executed + "</b> of <b>" + total + "</b>.</p>" +
       "<p>The file loaded now is <b>" + loadedNow + "</b>, and we have no recorded stop for it.</p>" +
-      "<p><b>Are you sure this is the file, and that is the line?</b> Resuming will run the recorded job (" + bankName + "), not the file on screen.</p>",
+      "<p><b>Are you sure this is the file, and that is the line?</b> Resuming the recorded job will run " + bankName + ", not the file on screen. Or use the loaded file instead: the program prepares <b>" + loadedNow + "</b>, you jog to where the cut stopped in it, and the pickup is found in that file and built from the line found there.</p>",
     actions: [{
         caption: "Resume the recorded job anyway",
         cls: "alert",
         onclick: function() {
           resumeGuardBypass = true;
           resumeInterruptedJob();
+        }
+      },
+      {
+        // Amend 21 (v3.6.0): the loaded file is a
+        // first-class resume source -- a position
+        // is a position, whatever file is loaded.
+        // Prepare the loaded copy and continue in
+        // the manual dialog, whose find searches
+        // ITS lines.
+        caption: "Use the loaded file instead",
+        cls: "success",
+        onclick: function() {
+          Metro.dialog.close(wrongFileDialog);
+          prepareManualResume(loadedNow);
         }
       },
       {

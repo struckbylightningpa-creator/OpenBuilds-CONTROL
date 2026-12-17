@@ -1,3 +1,59 @@
+// surfacing-v48.js - SBL Mission Control v3.6.0 (Dec 15 2026).
+// SBL (v3.5.10, EXTENDED the same evening): NO LIFT
+// ANYWHERE ON A SURFACING PASS (Dennis's ruling,
+// Dec 14 2026 17:22 EST: "Extend it - no lift
+// anywhere on a surfacing pass" -- his principle
+// from the test videos: on a surfacing pass there
+// is nothing to clear, so the Z never retracts
+// mid-pass). In createSlabFlattenGcode a SURFACING
+// job (Side 1) now runs EVERY stretch-to-stretch
+// move at the pass depth -- sequential step-overs,
+// gaps within a line over the hollow, long
+// repositions and skipped lines alike, the 12.7mm
+// threshold no longer applying -- and the passes
+// chain at depth too: a non-final pass ends with
+// no lift, the next pass travels at the finished
+// pass's depth to its first stretch and plunges
+// the single step down. Kept exactly: the
+// job-start approach at safe height, the lift
+// clear after the final pass, and the framing
+// pass. SIDE 2 (dimensioning) is untouched: it
+// keeps the narrow v3.5.10 rule below (sequential
+// step-overs of 12.7mm or less at depth, lifts
+// everywhere else) -- Dennis's ruling named
+// surfacing only. The cut geometry of every job
+// is unchanged; harness section BX proves it
+// against v45 for both sides.
+// surfacing-v46.js - SBL Mission Control v3.5.10 (Dec 14 2026).
+// SBL (v3.5.10): NO LIFT AT A SEQUENTIAL STEP-OVER
+// (Dennis's rulings from his live Slab Flattening
+// Wizard test, Dec 14 2026 16:47-16:49 EST: "Z
+// shouldn't react at every step over. It adds 4
+// seconds per line" -- the fix is his: stay at
+// depth, and "Only sequential lines"; "If XY need
+// changing over .5 inch, the safe retractable rapid
+// move"). In createSlabFlattenGcode each pass is now
+// flattened into a stretch list before a word of
+// G-code is written, so every transition can be
+// classified. When a stretch is the LAST of its
+// raster line and the next stretch is the FIRST of
+// the immediately following line, and the XY change
+// from this stretch's end to the next stretch's
+// start measures 0.5in (12.7mm) or less in machine
+// coordinates, the transition is ONE G1 at the pass
+// depth straight to the next stretch's start -- no
+// lift to safe height, no rapid, no plunge. Past
+// 0.5in the transition keeps the safe-height travel
+// exactly as before. Everything else is untouched:
+// the pass still opens at safe height, gaps WITHIN
+// a line still lift (never a cutting sweep over the
+// hollow), a jump to a line that is not the next one
+// still lifts, the pass still ends on the lift after
+// its final stretch, the framing pass is unchanged,
+// and the serpentine (fwd flips per stretch) is
+// exactly as it was -- the cut geometry of every job
+// is unchanged; only the travel between sequential
+// lines changed (harness section BX proves it).
 // surfacing-v45.js - SBL Mission Control v3.5.9 (Dec 14 2026).
 // SBL (v3.5.9): the Dimension Wizard's MAX-RECTANGLE
 // COUNTER-OFFER (Dennis's rulings, Dec 14 2026
@@ -56,6 +112,7 @@
 // v3.5.5: EVERY reading box gets its own Set (Dennis, Dec 13 2026 ~17:51 EST) -- the marked per-box Set block before surfSlabLoopPanelHtml; the walk's Set also refuses while the startup lock is on. Plus the video fixes (session video 2026-12-13_17-37-50): the two diagram builders' no-layout fallback now mirrors the end-B flip, so Z4/Z6 never draw swapped when Width/Length are blank; the circle-Z button and its message say Set (was Add); the review grid's columns name each point's own readings (X1 - Y1 - Z1). Corner spec and all cutting math are untouched.
 var surfacingWizardTemplate = `
     <form>
+      <p id="surfStage1Msg" class="fg-cyan"></p>
       <div class="row mb-2">
         <div class="cell-sm-7">
           <div class="row mb-2 pb-2 border-bottom bd-gray">
@@ -69,39 +126,40 @@ var surfacingWizardTemplate = `
           </div>
 
           <div class="row mb-2">
-            <label class="cell-sm-6">Surfacing Bit Diameter (<span class="surf-len-unit">mm</span>)</label>
+            <label class="cell-sm-6" id="surfDiameterLabel">Surfacing Bit Diameter (<span class="surf-len-unit">mm</span>)</label>
             <div class="cell-sm-6">
-              <input id="surfaceDiameter" type="number" data-role="input" data-clear-button="false" value="22" data-editable="true">
+              <input id="surfaceDiameter" type="number" step="any" data-role="input" data-clear-button="false" value="22" data-editable="true">
             </div>
           </div>
 
           <div class="row mb-2">
             <label class="cell-sm-6">Stepover</label>
             <div class="cell-sm-6">
-              <input id="surfaceStepover" type="number" data-role="input" data-append="%" data-clear-button="false" value="40" data-editable="true">
+              <input id="surfaceStepover" type="number" step="any" data-role="input" data-append="%" data-clear-button="false" value="40" data-editable="true">
             </div>
           </div>
 
           <div class="row mb-2">
             <label class="cell-sm-6">Feedrate (<span class="surf-feed-unit">mm/min</span>)</label>
             <div class="cell-sm-6">
-              <input id="surfaceFeedrate" type="number" maxlength="5" data-role="input" data-clear-button="false" value="800" data-editable="true"
-                oninput="javascript: if (this.value.length > this.maxLength) this.value = this.value.slice(0, this.maxLength);">
+              <input id="surfaceFeedrate" type="number" step="any" maxlength="5" data-role="input" data-clear-button="false" value="800" data-editable="true"
+                oninput="javascript: if (this.value.length > this.maxLength) this.value = this.value.slice(0, this.maxLength); surfFeedTouched = true;">
             </div>
           </div>
 
           <div class="row mb-2 pb-2  border-bottom bd-gray">
             <label class="cell-sm-6">Spindle RPM</label>
             <div class="cell-sm-6">
-              <input id="surfaceRPM" type="number" data-role="input" data-append="RPM" data-clear-button="false" value="1000" data-editable="true">
+              <input id="surfaceRPM" type="number" step="any" data-role="input" data-append="RPM" data-clear-button="false" value="1000" data-editable="true">
             </div>
           </div>
 
           <div class="row mb-2 pb-2 border-bottom bd-gray">
-            <label class="cell-sm-6">Tool Setup<br> <small class="dark">Pick a bit and a wood - your tool setup sets Feedrate and RPM for your machine</small></label>
+            <label class="cell-sm-6">Tool Setup<br> <small class="dark">Pick a bit and a wood - your tool setup sets Feedrate, RPM and Bit Diameter for your machine</small></label>
             <div class="cell-sm-6">
-              <select id="surfLibBit"></select>
-              <select id="surfLibWood" style="margin-top:4px;"></select>
+              <select id="surfLibBit" onchange="surfFeedTouched = false;"></select>
+              <select id="surfLibWood" style="margin-top:4px;" onchange="surfFeedTouched = false;"></select>
+              <select id="surfLibFlutes" style="margin-top:4px;" onchange="surfFeedTouched = false; surfLibAsk();"></select>
               <button type="button" class="button primary small" style="margin-top:4px;" onclick="surfLibAsk()">Use my tool setup</button>
               <div id="surfLibAnswer" style="margin-top:4px;"></div>
             </div>
@@ -131,14 +189,14 @@ var surfacingWizardTemplate = `
           <div class="row mb-2">
             <label class="cell-sm-6">Cut Depth per Pass (<span class="surf-len-unit">mm</span>)</label>
             <div class="cell-sm-6">
-              <input id="surfaceDepth" type="number" data-role="input" data-clear-button="false" value="2" data-editable="true" onchange="surfSlabSummaryUpdate()">
+              <input id="surfaceDepth" type="number" step="any" data-role="input" data-clear-button="false" value="2" data-editable="true" onchange="surfSlabSummaryUpdate()">
             </div>
           </div>
 
           <div class="row mb-2 pb-2 border-bottom bd-gray">
             <label class="cell-sm-6  mb-2">Final Cut Depth (<span class="surf-len-unit">mm</span>)</label>
             <div class="cell-sm-6">
-              <input id="surfaceFinalDepth" type="number" data-role="input" data-clear-button="false" value="2" data-editable="true">
+              <input id="surfaceFinalDepth" type="number" step="any" data-role="input" data-clear-button="false" value="2" data-editable="true">
             </div>
           </div>
 
@@ -174,15 +232,15 @@ var surfacingWizardTemplate = `
 
         </div>
         <div class="cell-sm-5">
-          <small class="dark">NB: make sure your spindle is 100% perpendicular (trammed) to your bed, before running a Surfacing operation. Incorrectly trammed spindles will cause uneven machining of the surface, leading to pitting and
+          <small class="dark" id="surfTramNote">NB: make sure your spindle is 100% perpendicular (trammed) to your bed, before running a Surfacing operation. Incorrectly trammed spindles will cause uneven machining of the surface, leading to pitting and
             uneven surface finish
           </small>
           <hr>
 
-          <small class="dark">Fill in the tool and the cut, then press <b>Proceed</b>. The next screen makes sure Z is zeroed off the wasteboard first, then asks what kind of slab you are working with - flat, cupped, or a slab to flatten - and walks that job from there.</small>
+          <small class="dark" id="surfProceedNote">Fill in the tool and the cut, then press <b>Proceed</b>. The next screen makes sure Z is zeroed off the wasteboard first, then asks what kind of slab you are working with - flat, cupped, or a slab to flatten - and walks that job from there.</small>
           <hr>
 
-          <small class="dark">You can use the Surfacing / Flattening Wizard to
+          <small class="dark" id="surfExplainer">You can use the Surfacing / Flattening Wizard to
             <ul class="dark">
               <li>Prepare / flatten your spoilboard</li>
               <li>Level off stock</li>
@@ -213,7 +271,20 @@ function surfSetUnitLabels() {
   $(".surf-feed-unit").text(feed);
 }
 
+// SBL (v3.6.0 amend 13): the full-precision value
+// behind each converted field's rounded display,
+// keyed by field selector, in the units the display
+// currently shows -- see surfUnitsChanged (audit
+// B-N2). Emptied by populateSurfaceToolForm on every
+// open, before its inches-on-open conversion.
+var surfUnitCarry = {};
+
 function surfUnitsChanged() {
+  // SBL (v3.6.0 amend 13): the carry stands declared
+  // beside this function; create it on the spot if a
+  // caller ever arrives without it, so a conversion
+  // can never throw for its absence.
+  if (typeof surfUnitCarry != "object" || surfUnitCarry === null) { surfUnitCarry = {}; }
   var newUnits = $("#surfaceUnits").val();
   if (newUnits == surfCurrentUnits) {
     return;
@@ -221,9 +292,33 @@ function surfUnitsChanged() {
   var factor = newUnits == "in" ? (1 / 25.4) : 25.4;
   var fields = surfLengthFields.concat(["#surfaceFeedrate"]);
   for (var i = 0; i < fields.length; i++) {
-    var v = parseFloat($(fields[i]).val());
+    var dec = fields[i] == "#surfaceFeedrate" ? 2 : 3;
+    var shown = $(fields[i]).val();
+    var v = parseFloat(shown);
     if (isFinite(v)) {
-      $(fields[i]).val(surfFmt(v * factor, fields[i] == "#surfaceFeedrate" ? 2 : 3));
+      // SBL (v3.6.0 amend 13): the FULL-PRECISION
+      // value rides behind the rounded display (audit
+      // B-N2). A conversion writes the display at 3
+      // places (2 for the feedrate) -- 22 mm showed as
+      // 0.866 in, and converting THAT back gave
+      // 21.996 mm; 800 mm/min came back 800.1. The
+      // unrounded product is kept per field instead:
+      // when the box still shows exactly what the
+      // last conversion wrote, the kept value is the
+      // source, so a round trip lands back on the
+      // number the operator typed. A box the operator
+      // has typed over reads as typed -- the typed
+      // text is its own full precision. Display only:
+      // the store and the generators read the same
+      // displayed strings they always read; only the
+      // conversion's source is no longer rounded.
+      var carry = surfUnitCarry[fields[i]];
+      var src = (typeof carry == "number" && isFinite(carry) && surfFmt(carry, dec) == shown) ? carry : v;
+      var full = src * factor;
+      surfUnitCarry[fields[i]] = full;
+      $(fields[i]).val(surfFmt(full, dec));
+    } else {
+      delete surfUnitCarry[fields[i]];
     }
   }
   surfCurrentUnits = newUnits;
@@ -263,7 +358,14 @@ function populateSurfaceToolForm() {
   $("#gcode").empty();
 
   Metro.dialog.create({
-    title: "<i class='fas fa-exchange-alt'></i> Surfacing / Flattening Wizard",
+    // SBL (v3.6.0 amend, Dec 15 2026): Stage 1 carries
+    // the title of the tool that OPENED it -- the same
+    // surfToolMode ternary the later stages already use.
+    // Entered from the Dimension Wizard button, the
+    // first screen is the Dimension Wizard's from the
+    // start; from the Flattener it stays as it was.
+    // Separate tools, separate titles (Dennis's rule).
+    title: (typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? "<i class='fas fa-ruler'></i> Dimension Wizard" : "<i class='fas fa-exchange-alt'></i> Surfacing / Flattening Wizard",
     content: '<div style="max-height:74vh; overflow-y:auto; overflow-x:hidden; padding-right:6px;">' + surfacingWizardTemplate + '</div>', 
     toTop: true,
     width: 'fit-content',
@@ -301,6 +403,70 @@ function populateSurfaceToolForm() {
       // }
     ]
   });
+
+  // SBL (v3.6.0 amend 8): the shared form's bit label
+  // names the tool that opened it, on the same
+  // surfToolMode as the title above (audit B-N4) --
+  // Dimensioning Bit Diameter in the Dimension
+  // Wizard, Surfacing Bit Diameter in the Flattener.
+  // The unit span is rebuilt with the label, and
+  // surfSetUnitLabels keeps it current from here.
+  var surfDiaLabelEl = $("#surfDiameterLabel");
+  if (surfDiaLabelEl && typeof surfDiaLabelEl.html == "function") {
+    surfDiaLabelEl.html(((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? "Dimensioning" : "Surfacing") + " Bit Diameter (<span class=\"surf-len-unit\">" + (surfCurrentUnits == "in" ? "in" : "mm") + "</span>)");
+  }
+
+  // SBL (v3.6.0 amend 10): the shared form's
+  // right-hand explainer names the tool that opened
+  // it too, on the same surfToolMode (Dennis: "Make
+  // the explainer mode-driven too"). In surfacing
+  // mode the rewrite writes the template's own
+  // words back word for word -- the Flattener's
+  // explainer does not change by a character. In
+  // dimensioning mode the explainer is
+  // Dimensioning's own: the six-point walk fixing
+  // the slab's true size and squared frame with
+  // corner 1 becoming 0,0, and the Side 2 pass
+  // cutting the flipped slab to its finished size
+  // and height with the tool and cut set on this
+  // very form.
+  var surfExplEl = $("#surfExplainer");
+  if (surfExplEl && typeof surfExplEl.html == "function") {
+    surfExplEl.html((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning")
+      ? "You can use the Dimension Wizard to\n            <ul class=\"dark\">\n              <li>Walk the slab's six points and fix its true size and squared frame - corner 1 becomes 0,0</li>\n              <li>Dimension the flipped slab (Side 2) to its finished size and height with the tool and cut set above</li>\n            </ul>"
+      : "You can use the Surfacing / Flattening Wizard to\n            <ul class=\"dark\">\n              <li>Prepare / flatten your spoilboard</li>\n              <li>Level off stock</li>\n            </ul>");
+  }
+
+  // SBL (v3.6.0 amend 12): the form's last two
+  // static right-column texts go mode-driven on the
+  // same surfToolMode (Dennis: "Make those two
+  // mode-driven too" -- the pair amend 10's sweep
+  // flagged). The tramming note is the same spindle
+  // advice in both tools -- a trammed spindle
+  // matters for the dimensioning cut exactly as for
+  // surfacing -- so only the operation it names
+  // changes. The Proceed paragraph describes the
+  // flow ahead: in the Flattener, the kind screen's
+  // flat / cupped / slab-to-flatten kinds; in the
+  // Dimension Wizard, the same wasteboard zero gate,
+  // then the kind screen's two offers -- capture the
+  // six points or Build the job (no Flat) -- and the
+  // six-stop walk behind the capture. In surfacing
+  // mode both rewrites write the template's own
+  // words back, byte for byte, as in amends 8/10.
+  var surfTramEl = $("#surfTramNote");
+  if (surfTramEl && typeof surfTramEl.html == "function") {
+    surfTramEl.html((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning")
+      ? "NB: make sure your spindle is 100% perpendicular (trammed) to your bed, before running a Dimensioning operation. Incorrectly trammed spindles will cause uneven machining of the surface, leading to pitting and\n            uneven surface finish\n          "
+      : "NB: make sure your spindle is 100% perpendicular (trammed) to your bed, before running a Surfacing operation. Incorrectly trammed spindles will cause uneven machining of the surface, leading to pitting and\n            uneven surface finish\n          ");
+  }
+
+  var surfProceedEl = $("#surfProceedNote");
+  if (surfProceedEl && typeof surfProceedEl.html == "function") {
+    surfProceedEl.html((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning")
+      ? "Fill in the tool and the cut, then press <b>Proceed</b>. The next screen makes sure Z is zeroed off the wasteboard first, then offers the capture or the build: pick <b>Dimensioning - capture the six points</b> to walk the slab's six stops - at every stop you set that stop's own X, Y and height - then <b>Build the job</b> dimensions the piece from there."
+      : "Fill in the tool and the cut, then press <b>Proceed</b>. The next screen makes sure Z is zeroed off the wasteboard first, then asks what kind of slab you are working with - flat, cupped, or a slab to flatten - and walks that job from there.");
+  }
 
   if (localStorage.getItem("lastSurfacingTool")) {
     var data = JSON.parse(localStorage.getItem("lastSurfacingTool"));
@@ -427,6 +593,13 @@ function populateSurfaceToolForm() {
   // canonical millimeters, and he can still switch to mm inside
   // the wizard; the choice is no longer restored on open.
   surfCurrentUnits = "mm";
+  // SBL (v3.6.0 amend 13): the values this open is
+  // about to write come fresh from the canonical
+  // store, so the unit carry (surfUnitsChanged,
+  // amend 13) starts empty -- the inches conversion
+  // below builds it from these values, and no
+  // precision from an earlier form can leak in.
+  surfUnitCarry = {};
   surfSetUnitLabels();
   $('#surfaceUnits').val("in");
   surfUnitsChanged();
@@ -437,6 +610,13 @@ function populateSurfaceToolForm() {
   // generating a job are still there on the next open.
   surfFormBindSave();
   if (typeof surfLibFill == "function") { surfLibFill(); }
+  // SBL (v3.6.0 amend 4): Stage 1 is where a wizard
+  // chain STARTS -- the stage-geometry slot resets
+  // here, so nothing from an earlier run can leak
+  // into this one, and this dialog's opened geometry
+  // is noted for the Proceed capture (the carry-over
+  // block sits beside surfDialogRecenter, below).
+  if (typeof surfStageChainReset == "function") { surfStageChainReset(); }
 }
 
 
@@ -474,6 +654,39 @@ function surfStage2Reset() {
   surfStage2Screen = "zero";
 }
 
+function surfStage1Msg(txt) {
+  if (document.getElementById("surfStage1Msg")) {
+    $("#surfStage1Msg").html(txt);
+  }
+}
+
+function surfStage1Validate() {
+  // SBL (v3.6.0 amend 13): the build path's checks on
+  // Stage 1's own two cut-defining inputs, lifted to
+  // Proceed (audit B-N6) -- the same tests, in the
+  // same order, with the same words createSlabFlatten-
+  // Gcode refuses with at Build. Only these two: they
+  // are the only refusals in either generator that
+  // read nothing but this form (every other refusal
+  // waits on Stage 2's captured points, which do not
+  // exist yet at Proceed). The tests are unit-blind --
+  // the generate path converts inches to millimeters
+  // before testing, and a value that is blank, not a
+  // number, or not above zero fails identically in
+  // either unit -- so the form's raw entries are
+  // tested as they stand. Returns the refusal text,
+  // or "" when Stage 1 may proceed.
+  var dia = parseFloat($("#surfaceDiameter").val());
+  if (!isFinite(dia) || dia <= 0) {
+    return "Slab Flattening needs the bit diameter.";
+  }
+  var depth = parseFloat($("#surfaceDepth").val());
+  if (!isFinite(depth) || depth <= 0) {
+    return "Slab Flattening needs a Cut Depth per Pass above zero - the passes are calculated from it.";
+  }
+  return "";
+}
+
 function surfWizardProceed() {
   // Stage 1's Proceed (Dennis, 21:14 EST): "When I hit
   // proceed that is when everything gets stored." The
@@ -483,10 +696,56 @@ function surfWizardProceed() {
   // Proceed does NOT generate a job anymore -- generation
   // happens on Stage 2, after the zero gate and the slab
   // check.
+  // SBL (v3.6.0 amend 13): Proceed VALIDATES first
+  // (audit B-N6). Until now a blank bit diameter or a
+  // negative depth rode through Proceed in silence and
+  // the first word came at Build -- two screens later,
+  // in the log, with the wizard already open on top of
+  // it. The refusal is printed in the log exactly as
+  // the generator would print it AND said on Stage 1's
+  // own message line, and the wizard STAYS on Stage 1:
+  // nothing is stored and Stage 2 never opens. A pass
+  // falls through to the commit below, unchanged, and
+  // Build keeps every check it ever had -- this is an
+  // earlier word, never a weaker one.
+  var s1Refusal = (typeof surfStage1Validate == "function") ? surfStage1Validate() : "";
+  if (s1Refusal) {
+    printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>" + s1Refusal + "</span>");
+    if (typeof surfStage1Msg == "function") { surfStage1Msg(s1Refusal); }
+    return;
+  }
   surfFormSaveNow();
+  // SBL (v3.6.0 amend 4): Stage 2 inherits Stage 1's
+  // place if Dennis moved Stage 1 -- the capture runs
+  // before the open (see the carry-over block below).
+  if (typeof surfStageCaptureFrom == "function") { surfStageCaptureFrom("surfaceDiameter"); }
   surfStage2Open();
 }
 
+var surfToolMode = "surfacing";
+function surfOpenFlattener() {
+  // The Flattener's own entry (its top-level ribbon
+  // button, and the Wizards & Tools menu item): the
+  // surfacing tool, titled as itself.
+  surfToolMode = "surfacing";
+  populateSurfaceToolForm();
+}
+function surfOpenDimensioning() {
+  // The Dimension Wizard's own entry: a SEPARATE tool
+  // (Dennis's standing rule -- the two wizards are their
+  // own animals, with their own names, titles and
+  // capture). Dimensioning is the Side 2 pass, so the
+  // entry presets the side holders to Side 2 before the
+  // flow starts; the capture that follows is the
+  // dimensioning walk, not the surfacing loop.
+  surfToolMode = "dimensioning";
+  populateSurfaceToolForm();
+  try {
+    $("#surfaceSlabSide").val("2");
+    $("#surfaceCupSide").val("2");
+    if (typeof surfFormSaveNow == "function") { surfFormSaveNow(); }
+  } catch (eDimOpen) {}
+}
 function surfStage2Open() {
   surfSlabLoadZero(); // the record decides the gate's first screen
   if (surfStage2Zero) {
@@ -497,7 +756,7 @@ function surfStage2Open() {
     surfStage2Screen = "zero";
   }
   Metro.dialog.create({
-    title: "<i class='fas fa-ruler'></i> Surfacing / Flattening Wizard - The Slab",
+    title: "<i class='fas fa-ruler'></i> " + ((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? "Dimension Wizard - The Slab" : "Surfacing / Flattening Wizard - The Slab"),
     content: '<div style="max-height:74vh; overflow-y:auto; overflow-x:hidden; padding-right:6px;"><div id="surfStage2Body"></div></div>',
     toTop: true,
     width: 'fit-content',
@@ -509,6 +768,10 @@ function surfStage2Open() {
     }]
   });
   surfStage2Render();
+  // SBL (v3.6.0 amend 4): take the carried geometry
+  // if Stage 1 was moved, and note this dialog's
+  // opened geometry for the next capture.
+  if (typeof surfStageApplyTo == "function") { surfStageApplyTo("surfStage2Body"); }
 }
 
 function surfStage2Msg(txt) {
@@ -549,6 +812,125 @@ function surfStage1Close() {
   } catch (e) {}
 }
 
+// =====================================================================
+// SBL (v3.6.0 amend 4, Dec 15 2026): STAGE GEOMETRY
+// CARRY-OVER -- Dennis, on the laptop: dragging a
+// wizard pop-up aside and advancing the flow brought
+// the NEXT pop-up back in the centre at a different
+// size -- "the entire window shrinks." The rig proved
+// the drag itself innocent (its size pin holds); the
+// shrink he saw is the stage change: every stage is a
+// fresh dialog create, re-centred and sized to its
+// own content (Stage 1 at 1568x790 in the rig, the
+// next stage at 1310x285). Now the chain remembers.
+// When a stage dialog opens, its settled geometry is
+// noted on the element; at a stage change, if the
+// outgoing dialog no longer sits at that noted
+// geometry -- Dennis dragged or resized it -- or it
+// was itself carried in, its inline left, top, width
+// and height go into the slot below, and the incoming
+// stage opens at exactly that place and size instead
+// of re-centring at its own content size. A stage
+// never moved keeps the fresh-open behaviour,
+// untouched. Stage 1 always opens fresh (its
+// first-open sizing is preserved) and resets the
+// slot: a new chain never inherits an old run's
+// place. The drag and dock machinery in the main
+// file is a different subsystem; none of this
+// touches it.
+// =====================================================================
+var surfStageGeomSlot = null; // the carried geometry: inline-style strings, or null
+
+function surfStageGeomOf(dlg) {
+  if (!dlg || !dlg.style) { return null; }
+  return {
+    left: dlg.style.left || '', top: dlg.style.top || '',
+    width: dlg.style.width || '', height: dlg.style.height || ''
+  };
+}
+
+function surfStageGeomSame(a, b) {
+  return !!a && !!b && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+}
+
+function surfStageDialogOf(el) {
+  // The stage dialogues are found the way the two
+  // stage-close helpers already find them: from a form
+  // field or body element up through closest.
+  try {
+    if (el && el.closest) { return el.closest('.dialog'); }
+  } catch (e) {}
+  return null;
+}
+
+function surfStageNoteOpened(dlg) {
+  // Note a freshly opened stage dialog's settled
+  // geometry on the element itself. Per-open state,
+  // like the minimize state in the main file: a
+  // reopened dialog is noted again.
+  if (!dlg) { return; }
+  try { dlg.__surfStageGeom0 = surfStageGeomOf(dlg); } catch (e) {}
+}
+
+function surfStageOperatorPlaced(dlg) {
+  // True when the operator has put this dialog where
+  // it is: it was carried in from the previous stage,
+  // or its geometry no longer matches the geometry
+  // noted when it opened -- he dragged or resized it.
+  if (!dlg) { return false; }
+  if (dlg.__surfStageCarried) { return true; }
+  var opened = dlg.__surfStageGeom0 || null;
+  if (!opened) { return false; }
+  return !surfStageGeomSame(surfStageGeomOf(dlg), opened);
+}
+
+function surfStageCaptureFrom(bodyId) {
+  // Stage change, outgoing side: fill the slot from
+  // the outgoing stage dialog (found from its body or
+  // form element) -- but only if the operator placed
+  // it. Never moved, or not found: the slot clears and
+  // the next stage opens fresh, exactly as before.
+  surfStageGeomSlot = null;
+  var el = (typeof document != "undefined") ? document.getElementById(bodyId) : null;
+  var dlg = surfStageDialogOf(el);
+  if (!dlg || !surfStageOperatorPlaced(dlg)) { return; }
+  var cur = surfStageGeomOf(dlg);
+  if (cur) { surfStageGeomSlot = cur; }
+}
+
+function surfStageApplyTo(bodyId) {
+  // Stage change, incoming side: if the slot carries
+  // geometry, the new stage dialog takes it -- place
+  // AND size -- and is marked carried, so the place
+  // survives its own renders (the recenter helper
+  // below leaves an operator-placed dialog alone) and
+  // a further stage change carries it onward. Either
+  // way, the dialog's opened geometry is noted for
+  // the next capture.
+  var el = (typeof document != "undefined") ? document.getElementById(bodyId) : null;
+  var dlg = surfStageDialogOf(el);
+  if (!dlg) { return; }
+  if (surfStageGeomSlot) {
+    dlg.style.left = surfStageGeomSlot.left;
+    dlg.style.top = surfStageGeomSlot.top;
+    dlg.style.width = surfStageGeomSlot.width;
+    dlg.style.height = surfStageGeomSlot.height;
+    dlg.__surfStageCarried = true;
+  }
+  surfStageNoteOpened(dlg);
+}
+
+function surfStageChainReset() {
+  // A wizard chain starts at Stage 1: the slot resets
+  // (no stale place from an earlier run), and Stage
+  // 1's own opened geometry is noted for the Proceed
+  // capture. Stage 1 itself never takes the slot --
+  // its first-open sizing is preserved.
+  surfStageGeomSlot = null;
+  var el = (typeof document != "undefined") ? document.getElementById("surfaceDiameter") : null;
+  surfStageNoteOpened(surfStageDialogOf(el));
+}
+
 function surfDialogRecenter(bodyId) {
   // SBL (v3.1.14): the wizard dialogues size to their
   // content now (fit-content), and their screens change
@@ -562,10 +944,25 @@ function surfDialogRecenter(bodyId) {
     var el = document.getElementById(bodyId);
     if (el && el.closest) {
       var d = el.closest(".dialog");
+      // SBL (v3.6.0 amend 4): an operator-PLACED dialog
+      // (carried in from the previous stage, or dragged
+      // from where it opened) is never re-centred out
+      // from under him -- the re-centre below is only
+      // for a dialog still sitting where the program
+      // put it. And when the re-centre does move a
+      // dialog, the noted opened geometry follows it:
+      // the program moving its own dialog is not the
+      // operator placing it (see the carry-over block
+      // above), so a screen change that widens the
+      // dialog never reads as a drag at the next stage.
+      if (d && typeof surfStageOperatorPlaced == "function" && surfStageOperatorPlaced(d)) {
+        return;
+      }
       if (d && d.offsetWidth) {
         var vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 0;
         if (vw > 0) {
           d.style.left = Math.max(0, Math.round((vw - d.offsetWidth) / 2)) + "px";
+          if (typeof surfStageNoteOpened == "function") { surfStageNoteOpened(d); }
         }
       }
     }
@@ -632,19 +1029,39 @@ function surfStage2KindHtml() {
   } else if (surfStage2Zero == "fresh") {
     zeroLine = "<p><b>Z zero: set off the wasteboard just now.</b></p>";
   }
+  // SBL (v3.6.0 amend 8): the kind screen speaks for
+  // the tool that opened it, on the same surfToolMode
+  // the capture pick below already keys on (audit
+  // B-N3/B-N4; Dennis: "Fix the Dimension wording --
+  // mode-driven like the title"). The surfacing
+  // wording is the old text, byte for byte. In
+  // dimensioning mode the first section is
+  // Dimensioning's own -- the six-stop walk, X/Y/
+  // height at every stop, corner 1 becoming 0,0 --
+  // and the Flat section is not offered at all: the
+  // flat build is the surfacing tool's plain pass
+  // (createSurfaceGcode's non-slab branch reads
+  // neither the dimensioned frame nor the stored
+  // 0,0, and never looks at the side holder), so
+  // inside the Dimension Wizard it would build a
+  // surfacing job and call it dimensioning.
+  var dimMode = (typeof surfToolMode != "undefined" && surfToolMode == "dimensioning");
   var h = zeroLine +
     "<p style='font-size:1.15em;'><b>What kind of slab are we working with?</b></p>" +
     "<p id='surfStage2Msg' class='fg-cyan'></p>" +
-    "<p><b>Slab Flattening</b> - jog to six points on the slab itself and capture each height; on the capture screen you pick the slab's profile - no cup, or cupped (U - low middle, n - high middle) - and the wizard works the passes out by itself, un-cupping included. Flatten one side first, then flip the slab, and flatten the second side against the true face (Side 1, flip, Side 2)." +
-    (surfSlabPoints.length ? " (" + surfSlabPoints.length + " of 6 heights already captured.)" : "") + "<br>" +
+    (dimMode
+      ? "<p><b>Dimensioning</b> - walk the slab once and set six points: at every stop you set that stop's own X, Y and height, and the middles carry X and Y of their own, so a bowed edge is measured where it bows. The six points fix the slab's true size and its squared frame - corner 1 becomes 0,0 - and the build dimensions the piece from there. This is the Side 2 pass: the flipped slab, finished to height against the true face Side 1 left."
+      : "<p><b>Slab Flattening</b> - jog to six points on the slab itself and capture each height; on the capture screen you pick the slab's profile - no cup, or cupped (U - low middle, n - high middle) - and the wizard works the passes out by itself, un-cupping included. Flatten one side first, then flip the slab, and flatten the second side against the true face (Side 1, flip, Side 2).") +
+    (surfSlabPoints.length ? " (" + surfSlabPoints.length + " of 6 " + (dimMode ? "points" : "heights") + " already captured.)" : "") + "<br>" +
     "Which side: <select id='surfStage2SlabSide' onchange='surfStage2SlabSide(this.value)'>" +
     "<option value='1'" + (side == "1" ? " selected" : "") + ">Side 1 - flatten first face</option>" +
     "<option value='2'" + (side == "2" ? " selected" : "") + ">Side 2 - flipped, finish to height</option></select>" +
-    (side == "2" ? "<br>Finished height: <input id='surfStage2CupFinish' type='number' style='width:110px;' value='" + $('#surfaceSlabFinish').val() + "' oninput='surfStage2CupFinishTyped()'> " + (surfCurrentUnits == "in" ? "in" : "mm") : "") +
-    "<br><button class='button primary' onclick='surfStage2Pick(\"slab\")'>Slab Flattening - capture the six heights</button> " +
+    (side == "2" ? "<br>Finished height: <input id='surfStage2CupFinish' type='number' step='any' style='width:110px;' value='" + $('#surfaceSlabFinish').val() + "' oninput='surfStage2CupFinishTyped()'> " + (surfCurrentUnits == "in" ? "in" : "mm") : "") +
+    "<br><button class='button primary' onclick='surfStage2Pick(\"slab\")'>" + ((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? "Dimensioning - capture the six points" : "Slab Flattening - capture the six heights") + "</button> " +
     "<button class='button' onclick='surfStage2Build()'>Build the job</button></p>" +
+    (dimMode ? "" :
     "<p><b>Flat</b> - a plain surfacing pass over the slab the six captured points measure - their size, corner to corner. Capture the points first (Slab Flattening above); with no points captured there is no size to build over.<br>" +
-    "<button class='button success' onclick='surfStage2Pick(\"flat\")'>Flat - build the job</button></p>";
+    "<button class='button success' onclick='surfStage2Pick(\"flat\")'>Flat - build the job</button></p>");
   return h;
 }
 
@@ -735,6 +1152,11 @@ function surfStage2Pick(mode) {
   // where Build the job waits.
   $('#surfaceCupMode').val(mode);
   surfFormSaveNow();
+  // SBL (v3.6.0 amend 4): the capture dialogues
+  // inherit Stage 2's place if Dennis moved it. The
+  // flat pick builds at once -- no next stage, so
+  // nothing to capture for it.
+  if (mode != "flat" && typeof surfStageCaptureFrom == "function") { surfStageCaptureFrom("surfStage2Body"); }
   if (mode == "flat") {
     surfStage2Build();
   } else if (mode == "slab") {
@@ -758,7 +1180,17 @@ function surfStage2Build() {
     // exactly what was captured.
     surfSlabSyncCupFromPoints();
   }
-  createSurfaceGcode();
+  // SBL (v3.6.0 amend 6): a REFUSED build keeps the
+  // wizard open. Until now this closed both stages
+  // unconditionally, so a refusal like "capture the
+  // six points first" landed in the log while the
+  // very screens it sends the operator back to
+  // vanished (audit B BUG-1). The generators now
+  // answer true/false; only a built job closes up.
+  if (createSurfaceGcode() === false) {
+    surfStage2Msg("The job was NOT built - the reason is in the log. Fix it, then press Build the job again.");
+    return;
+  }
   surfStage2Close();
   surfStage1Close(); // SBL (v3.1.14): Stage 1's work is done too -- the loaded job is what Dennis sees
 }
@@ -837,7 +1269,7 @@ function createSurfaceGcode() {
     var sxSize = parseFloat(data.surfaceX), sySize = parseFloat(data.surfaceY);
     if (!isFinite(sxSize) || !isFinite(sySize) || sxSize <= 0 || sySize <= 0) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>No size to build over: the Width / Length boxes are gone - capture the six points first (Slab Flattening on the kind screen). Their measurements are the size now.</span>");
-      return;
+      return false;
     }
   }
 
@@ -846,8 +1278,7 @@ function createSurfaceGcode() {
   // Slab Flattening (Dennis, Dec 12 2026): its own generator -
   // the flat and cup paths below are untouched.
   if (data.surfaceCupMode == "slab") {
-    createSlabFlattenGcode(data);
-    return;
+    return createSlabFlattenGcode(data);
   }
 
   // Cupped-slab model (Dennis, Dec 7 2026): Z is zeroed off the
@@ -872,15 +1303,15 @@ function createSurfaceGcode() {
     for (var hi = 0; hi < hs.length; hi++) { if (!isFinite(hs[hi])) { badNums = true; } }
     if (badNums) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Cup mode needs all six height readings (and a finished height on Side 2).</span>");
-      return;
+      return false;
     }
     if (data.surfaceCupMode == "U" && !(hs[1] <= hs[0] && hs[1] <= hs[2] && hs[4] <= hs[3] && hs[4] <= hs[5])) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>U cup: the middle height at each end must be the lowest of that end's three.</span>");
-      return;
+      return false;
     }
     if (data.surfaceCupMode == "n" && !(hs[1] >= hs[0] && hs[1] >= hs[2] && hs[4] >= hs[3] && hs[4] >= hs[5])) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>n cup: the middle height at each end must be the highest of that end's three.</span>");
-      return;
+      return false;
     }
     cupTop = Math.max.apply(null, hs);
     var cupLow = Math.min.apply(null, hs);
@@ -889,11 +1320,11 @@ function createSurfaceGcode() {
       // Side 2 (after the flip): the finished height rules.
       if (!(hf > 0) || hf > cupLow) {
         printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Finished height must be above zero and no higher than the slab's lowest point (" + cupLow.toFixed(2) + "mm here).</span>");
-        return;
+        return false;
       }
       if (hf >= cupTop) {
         printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Finished height leaves nothing to cut.</span>");
-        return;
+        return false;
       }
       cupFinished = hf;
     } else {
@@ -1091,6 +1522,7 @@ G1 F` +
   }
   loadedFileName = "Surfacing/Flattening Wizard Job"
   printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-green'>GCODE Loaded</span>");
+  return true;
 }
 
 
@@ -1214,6 +1646,16 @@ function surfJog(axis, sign) {
 // The v3.1.6 connection gate and the job lockout guard the
 // continuous start with the same messages as the step jog.
 var surfJogContRunning = false;
+// SBL (v3.6.0, BUG-ROOT-CAUSES fix 3): segmented travel
+// state -- a press no longer sends ONE $J of up to
+// 1000 mm riding on a single release event. Travel is
+// sent in short segments while the press is physically
+// held; the press state and the segment timer live here.
+var surfJogSegState = null;
+var surfJogSegTimer = null;
+var surfJogLastPtrAt = 0;
+var SURF_JOG_SEGMENT_MM = 25;
+var SURF_JOG_SEG_MS = 90;
 // SBL (v3.1.8, Dec 12 2026): RUNAWAY PROTECTION. The
 // machine is belt-driven -- a stuck button keeps it trying
 // to go (Dennis's mouse stuck mid-travel tonight and the
@@ -1263,6 +1705,49 @@ function surfJogSetContinuous(fam, on) {
   if (fam == "slab") { surfSlabRender(); } else { surfMeasureRender(); }
 }
 
+function surfJogClampDistance(axis, sign) {
+  // How far a move in this direction may run before the
+  // soft limit, in mm -- the main window's own clamp
+  // (jog.js): GRBL space is all negative, so a negative
+  // move can run (travel + position) and a positive move
+  // can run (-position), less 1 mm of margin either way.
+  // No soft limits (or no live position): the full 1000.
+  // At the limit: a value under 1.
+  var distance = 1000;
+  var st = surfStatus();
+  var hasSoftLimits = false;
+  if (typeof grblParams != "undefined" && grblParams && Object.keys(grblParams).length > 0) {
+    if (parseInt(grblParams.$20) == 1) { hasSoftLimits = true; }
+  }
+  if (hasSoftLimits && st && st.machine && st.machine.position && st.machine.position.work && st.machine.position.offset) {
+    var maxTravel = parseInt(axis == "X" ? grblParams.$130 : (axis == "Y" ? grblParams.$131 : grblParams.$132));
+    var work = axis == "X" ? st.machine.position.work.x : (axis == "Y" ? st.machine.position.work.y : st.machine.position.work.z);
+    var off = axis == "X" ? st.machine.position.offset.x : (axis == "Y" ? st.machine.position.offset.y : st.machine.position.offset.z);
+    var posNow = parseFloat(off) + parseFloat(work);
+    if (isFinite(maxTravel) && isFinite(posNow)) {
+      if (sign < 0) { distance = (maxTravel + posNow) - 1; } else { distance = (0 - posNow) - 1; }
+    }
+  }
+  return distance;
+}
+
+function surfJogSendSegment() {
+  // One segment of a held travel: a $J of at most
+  // SURF_JOG_SEGMENT_MM, clamped to the soft limit from
+  // the LIVE position, so a held direction eases up to
+  // the limit and stops there instead of erroring.
+  if (!surfJogContRunning || !surfJogSegState) { return; }
+  var s = surfJogSegState;
+  var room = surfJogClampDistance(s.axis, s.sign);
+  if (room < 1) {
+    surfJogTravelStop();
+    surfJogFamilyMsg(s.fam, "That jog would hit the " + s.direction + " soft limit - move the other way first.");
+    return;
+  }
+  var dist = Math.min(SURF_JOG_SEGMENT_MM, room);
+  sendGcode("$J=G91 G21 " + s.direction + dist.toFixed(3) + " F" + s.feed + "\n");
+}
+
 function surfJogTravelStart(fam, axis, sign) {
   if (surfJogContRunning) { return; }
   if (!surfMeasureConnected()) {
@@ -1278,35 +1763,30 @@ function surfJogTravelStart(fam, axis, sign) {
     return;
   }
   var direction = axis + (sign < 0 ? "-" : "");
-  var distance = 1000;
-  var st = surfStatus();
-  var hasSoftLimits = false;
-  if (typeof grblParams != "undefined" && grblParams && Object.keys(grblParams).length > 0) {
-    if (parseInt(grblParams.$20) == 1) { hasSoftLimits = true; }
+  if (surfJogClampDistance(axis, sign) < 1) {
+    surfJogFamilyMsg(fam, "That jog would hit the " + direction + " soft limit - move the other way first.");
+    return;
   }
-  if (hasSoftLimits && st && st.machine && st.machine.position && st.machine.position.work && st.machine.position.offset) {
-    var maxTravel = parseInt(axis == "X" ? grblParams.$130 : (axis == "Y" ? grblParams.$131 : grblParams.$132));
-    var work = axis == "X" ? st.machine.position.work.x : (axis == "Y" ? st.machine.position.work.y : st.machine.position.work.z);
-    var off = axis == "X" ? st.machine.position.offset.x : (axis == "Y" ? st.machine.position.offset.y : st.machine.position.offset.z);
-    var posNow = parseFloat(off) + parseFloat(work);
-    if (isFinite(maxTravel) && isFinite(posNow)) {
-      // The main window's own clamp (jog.js): GRBL space is
-      // all negative, so a negative move can run (travel +
-      // position) and a positive move can run (-position),
-      // less 1 mm of margin either way.
-      if (sign < 0) { distance = (maxTravel + posNow) - 1; } else { distance = (0 - posNow) - 1; }
-      distance = distance.toFixed(3);
-      if (distance < 1) {
-        surfJogFamilyMsg(fam, "That jog would hit the " + direction + " soft limit - move the other way first.");
-        return;
-      }
-    }
-  }
-  sendGcode("$J=G91 G21 " + direction + distance + " F" + surfJogFeedFor(axis) + "\n");
+  // SBL (v3.6.0, BUG-ROOT-CAUSES fix 3): the travel is
+  // SEGMENTED -- the press sends one short $J segment
+  // now and another every SURF_JOG_SEG_MS for exactly
+  // as long as the press is held (surfJogPress captured
+  // the pointer, so the release reaches the button even
+  // if the pointer slides off it; the window-level
+  // pointerup in surfJogSafetyInit is the backstop).
+  // Release stops the segments and fires the jog
+  // cancel, which also dumps any segment still queued
+  // on the server -- motion left after a release is at
+  // most the one segment already moving, never a
+  // 1000 mm commitment riding on one event.
+  surfJogSegState = { fam: fam, axis: axis, sign: sign, direction: direction, feed: surfJogFeedFor(axis) };
   surfJogContRunning = true;
+  surfJogContFam = fam;
+  surfJogSendSegment();
+  if (surfJogSegTimer) { clearInterval(surfJogSegTimer); }
+  surfJogSegTimer = setInterval(function() { surfJogSendSegment(); }, SURF_JOG_SEG_MS);
   // SBL v3.1.8: arm the runaway cap -- a direction held
   // past 30 s (a stuck button, a stuck mouse) stops itself.
-  surfJogContFam = fam;
   if (surfJogHoldTimer) { clearTimeout(surfJogHoldTimer); }
   surfJogHoldTimer = setTimeout(function() {
     surfJogHoldTimer = null;
@@ -1320,6 +1800,8 @@ function surfJogTravelStart(fam, axis, sign) {
 }
 
 function surfJogTravelStop() {
+  if (surfJogSegTimer) { clearInterval(surfJogSegTimer); surfJogSegTimer = null; }
+  surfJogSegState = null;
   if (!surfJogContRunning) { return; }
   surfJogContRunning = false;
   if (surfJogHoldTimer) { clearTimeout(surfJogHoldTimer); surfJogHoldTimer = null; }
@@ -1338,6 +1820,8 @@ function surfJogStopNow(ev) {
   // jog-cancel fired IMMEDIATELY and UNCONDITIONALLY (even
   // if this pad did not start the move): STOP means stop.
   if (ev && ev.preventDefault) { ev.preventDefault(); }
+  if (surfJogSegTimer) { clearInterval(surfJogSegTimer); surfJogSegTimer = null; }
+  surfJogSegState = null;
   if (surfJogHoldTimer) { clearTimeout(surfJogHoldTimer); surfJogHoldTimer = null; }
   surfJogContRunning = false;
   if (typeof cancelJog == "function") { cancelJog(); }
@@ -1355,6 +1839,11 @@ function surfJogSafetyInit() {
   try {
     if (typeof window != "undefined" && window.addEventListener) {
       window.addEventListener("blur", function() { surfJogTravelStop(); });
+      // SBL (v3.6.0): the release backstop -- a pointer
+      // released ANYWHERE ends a held travel, even if the
+      // button's own release event was somehow lost.
+      window.addEventListener("pointerup", function() { surfJogRelease(); });
+      window.addEventListener("pointercancel", function() { surfJogRelease(); });
     }
   } catch (e) {}
 }
@@ -1514,7 +2003,21 @@ function surfFormBindSave() {
 
 function surfJogPress(fam, axis, sign, ev) {
   if (ev && ev.which && ev.which > 1) { return; }
+  // SBL (v3.6.0): one physical press, one action -- a
+  // pointer press is followed by compatibility mouse /
+  // touch events for the same press; the pointer event
+  // is the one that counts, the rest are ignored.
+  if (ev && ev.type && ev.type != "pointerdown") {
+    if (surfJogLastPtrAt && (Date.now() - surfJogLastPtrAt) < 600) { return; }
+  }
   if (ev && ev.preventDefault) { ev.preventDefault(); }
+  if (ev && ev.type == "pointerdown") {
+    surfJogLastPtrAt = Date.now();
+    // Pointer capture: the button keeps the pointer for
+    // the whole press, so sliding off the button cannot
+    // lose the release (BUG-ROOT-CAUSES fix 3).
+    try { if (ev.target && ev.target.setPointerCapture && typeof ev.pointerId != "undefined") { ev.target.setPointerCapture(ev.pointerId); } } catch (eCap) {}
+  }
   if (surfJogContinuousOn()) {
     surfJogTravelStart(fam, axis, sign);
   } else if (fam == "slab") {
@@ -1539,7 +2042,7 @@ function surfJogModeRow(fam) {
 
 function surfJogBtn(fam, axis, sign, label, style) {
   var press = "surfJogPress(\"" + fam + "\",\"" + axis + "\"," + sign + ",event)";
-  return "<button class='button' style='" + style + "' onmousedown='" + press + "' onmouseup='surfJogRelease(event)' onmouseleave='surfJogRelease()' ontouchstart='" + press + "' ontouchend='surfJogRelease(event)'>" + label + "</button>";
+  return "<button class='button' style='" + style + "' onpointerdown='" + press + "' onpointerup='surfJogRelease(event)' onpointercancel='surfJogRelease(event)' onmousedown='" + press + "' onmouseup='surfJogRelease(event)' onmouseleave='surfJogRelease()' ontouchstart='" + press + "' ontouchend='surfJogRelease(event)'>" + label + "</button>";
 }
 
 function surfJogPad() {
@@ -1660,6 +2163,10 @@ function surfMeasureOpen() {
     }]
   });
   surfMeasureRender();
+  // SBL (v3.6.0 amend 4): take the carried geometry
+  // if Stage 2 was moved, and note this dialog's
+  // opened geometry like every stage in the chain.
+  if (typeof surfStageApplyTo == "function") { surfStageApplyTo("surfMeasureBody"); }
 }
 
 function surfMeasureRows() {
@@ -1937,13 +2444,13 @@ var surfSlabLoopSets = [
   { label: "Z3", kind: "z", corner: 2, point: 2, title: "Corner 2 of 4 - the BACK-LEFT corner: set Z3, its height", body: "At the back-left corner, lower the bit to a touch on the top face - then press Set Z3. This corner's X and Y come next; the height you set here is refitted onto them when they land." },
   { label: "X2", kind: "x", corner: 2, point: -1, title: "Corner 2 of 4 - the BACK-LEFT corner: set X2, the left edge", body: "The left edge again, at its back end: the RIGHT side of the cutter just kissing the slab's left edge - then press Set X2." },
   { label: "Y2", kind: "y", corner: 2, point: -1, title: "Corner 2 of 4 - the BACK-LEFT corner: set Y2, the back edge", body: "Now the back edge at this corner: the cutter behind the slab, the FRONT side of the cutter just kissing the back edge - then press Set Y2." },
-  { label: "Y3", kind: "y", corner: 5, point: -1, title: "Corner 3 of 4 - the BACK-RIGHT corner: set Y3, the back edge", body: "Across the back to the back-right corner: the FRONT side of the cutter just kissing the back edge - then press Set Y3." },
-  { label: "X3", kind: "x", corner: 5, point: -1, title: "Corner 3 of 4 - the BACK-RIGHT corner: set X3, the right edge", body: "Now the right edge at this corner: the LEFT side of the cutter just kissing the slab's right edge - then press Set X3. This edge is where X = 0 comes from." },
-  { label: "Z4", kind: "z", corner: 5, point: 3, title: "Corner 3 of 4 - the BACK-RIGHT corner: set Z4, its height", body: "Bring the bit over the back-right corner and lower it to a touch - then press Set Z4." },
+  { label: "Y3", kind: "y", corner: 3, point: -1, title: "Corner 3 of 4 - the BACK-RIGHT corner: set Y3, the back edge", body: "Across the back to the back-right corner: the FRONT side of the cutter just kissing the back edge - then press Set Y3." },
+  { label: "X3", kind: "x", corner: 3, point: -1, title: "Corner 3 of 4 - the BACK-RIGHT corner: set X3, the right edge", body: "Now the right edge at this corner: the LEFT side of the cutter just kissing the slab's right edge - then press Set X3. This edge is where X = 0 comes from." },
+  { label: "Z4", kind: "z", corner: 3, point: 3, title: "Corner 3 of 4 - the BACK-RIGHT corner: set Z4, its height", body: "Bring the bit over the back-right corner and lower it to a touch - then press Set Z4." },
   { label: "Z5", kind: "z", corner: -1, point: 4, title: "Middle of the right end: set Z5", body: "Move along the right end to its middle and lower the bit to a touch - then press Set Z5." },
-  { label: "X4", kind: "x", corner: 3, point: -1, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set X4, the right edge", body: "Down the right side to the front-right corner: the LEFT side of the cutter just kissing the slab's right edge - then press Set X4." },
-  { label: "Y4", kind: "y", corner: 3, point: -1, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set Y4, the front edge", body: "Now the front edge at this corner: the BACK side of the cutter just kissing the front edge - then press Set Y4." },
-  { label: "Z6", kind: "z", corner: 3, point: 5, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set Z6, its height", body: "Bring the bit over the front-right corner and lower it to a touch - then press Set Z6. That is the whole loop: four corners, six heights, one trip." }
+  { label: "X4", kind: "x", corner: 5, point: -1, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set X4, the right edge", body: "Down the right side to the front-right corner: the LEFT side of the cutter just kissing the slab's right edge - then press Set X4." },
+  { label: "Y4", kind: "y", corner: 5, point: -1, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set Y4, the front edge", body: "Now the front edge at this corner: the BACK side of the cutter just kissing the front edge - then press Set Y4." },
+  { label: "Z6", kind: "z", corner: 5, point: 5, title: "Corner 4 of 4 - the FRONT-RIGHT corner: set Z6, its height", body: "Bring the bit over the front-right corner and lower it to a touch - then press Set Z6. That is the whole loop: four corners, six heights, one trip." }
 ];
 // SBL (v3.5.0, item I, Dennis Dec 13 2026 ~15:58 EST):
 // the Mini DRO rides the walk. "When moving to get X1,
@@ -2820,6 +3327,12 @@ function surfSlabFinalDepthTyped() {
   // there is no stored-origin recalculation here.
   var d = surfSlabFieldNum("surfSlabFinalDepthIn");
   $("#surfaceSlabFinalDepth").val(isFinite(d) ? surfFmt(d, 3) : "0");
+  // SBL (v3.6.0): ONE finish input -- the same typed
+  // number lands in the finish holders too, so the
+  // Side 2 finish height and the dimension-to finished
+  // thickness can never be two different numbers again.
+  $("#surfaceSlabFinish").val(isFinite(d) ? surfFmt(d, 3) : "0");
+  $("#surfaceCupFinished").val(isFinite(d) ? surfFmt(d, 3) : "0");
   surfFormSaveNow();
   surfSlabPlanUpdate();
   surfSlabSummaryUpdate();
@@ -3063,15 +3576,15 @@ function surfSlabEditCorner(ci, axis) {
     // radius before it.
     var diaEc = surfSlabFormDiaMm();
     if (isFinite(diaEc) && diaEc > 0) {
-      var tpEc = surfSlabTruePoints(surfSlabPoints, diaEc);
-      var mnEc = Infinity, mxEc = -Infinity;
-      for (var ei = 0; ei < tpEc.length; ei++) {
-        var ev = axis == "x" ? tpEc[ei].x : tpEc[ei].y;
-        if (ev < mnEc) { mnEc = ev; }
-        if (ev > mxEc) { mxEc = ev; }
-      }
-      var tvEc = axis == "x" ? tpEc[ci].x : tpEc[ci].y;
-      mm = (tvEc >= (mnEc + mxEc) / 2) ? mm + diaEc / 2 : mm - diaEc / 2;
+      // SBL (v3.6.0, BUG-ROOT-CAUSES fix 1): the side
+      // comes from the corner's OWN place on the locked
+      // map -- corner 1 front-left (X min side, Y min
+      // side), 2 back-left (X min, Y max), 3 back-right
+      // (X max, Y max), 4 front-right (X max, Y min).
+      // A max-side reading sits a radius BEYOND its true
+      // edge, a min-side reading a radius BEFORE it.
+      var maxSideEc = (axis == "x") ? (cnr == 3 || cnr == 4) : (cnr == 2 || cnr == 3);
+      mm = maxSideEc ? mm + diaEc / 2 : mm - diaEc / 2;
     }
   }
   if (ci < surfSlabPoints.length) {
@@ -3131,18 +3644,19 @@ function surfSlabLoopBack() {
   surfSlabRender();
 }
 function surfSlabLoopPointTarget(pi) {
-  // Where a WALK point belongs: a corner height follows
-  // ITS corner's edits slot, which the sets table names
-  // (Z4 is point 3 but follows corner 3's slot -- the
-  // back-right corner whose X3/Y3 sets the walk takes
-  // under slot 5; Z6 is point 5 following slot 3). A
-  // middle height follows its end's middle, as
+  // Where a WALK point belongs: a corner height at its
+  // OWN corner's target (the corner-edit store is keyed
+  // by point index everywhere since the v3.6.0 slot fix
+  // -- BUG-ROOT-CAUSES fix 1: through v3.5.10 the sets
+  // table carried corner 3's readings under slot 5 and
+  // corner 4's under slot 3, and this lookup mirrored
+  // the swap so the walk landed right while the diagram
+  // read the store straight and showed each of those
+  // corners wearing the other's readings). A middle
+  // height follows its end's middle, as
   // surfSlabPointTarget already derives it.
-  for (var k = 1; k < surfSlabLoopSets.length; k++) {
-    var e = surfSlabLoopSets[k];
-    if (e && e.kind == "z" && e.point == pi && e.corner >= 0) {
-      return surfSlabCornerTarget(e.corner);
-    }
+  if (pi == 0 || pi == 2 || pi == 3 || pi == 5) {
+    return surfSlabCornerTarget(pi);
   }
   return surfSlabPointTarget(pi);
 }
@@ -3161,7 +3675,7 @@ function surfSlabLoopRefit() {
     var pt = surfSlabPoints[idx];
     if (!pt) { continue; }
     var t = surfSlabLoopPointTarget(idx);
-    if (t && (Math.abs(t.x - pt.x) > 1e-9 || Math.abs(t.y - pt.y) > 1e-9)) {
+    if (t && isFinite(t.x) && isFinite(t.y) && (Math.abs(t.x - pt.x) > 1e-9 || Math.abs(t.y - pt.y) > 1e-9)) {
       pt.x = t.x; pt.y = t.y; changed = true;
     }
   }
@@ -3246,6 +3760,341 @@ function surfSlabLoopSet() {
   surfSlabRender();
   if (done) { surfSlabMsg("The loop is walked - all four corners and all six heights are in, from one trip around the slab."); }
 }
+
+function surfSlabEnterCommit(ev) {
+  // SBL (v3.6.0, RULING 3): Enter COMMITS a typed
+  // coordinate. The wizard's typed boxes commit on
+  // 'change' (which a blur fires); Enter is the commit
+  // gesture Dennis asked for -- it blurs the box, the
+  // change fires, and the value lands through the very
+  // handler the box already carries. An invalid value
+  // is refused out loud by that handler, as always.
+  if (ev && (ev.key == "Enter" || ev.keyCode == 13)) {
+    if (ev.preventDefault) { ev.preventDefault(); }
+    if (ev.target && ev.target.blur) { ev.target.blur(); }
+  }
+}
+
+function surfSlabLoopTyped() {
+  // SBL (v3.6.0, RULING 3): the walk stop's typed entry.
+  // The value lands through the SAME stores the walk's
+  // own Set writes (the corner edits for X/Y, the landed
+  // point for Z), then the walk advances exactly as a
+  // Set advances it -- a typed set and a live set of the
+  // same reading are the same capture.
+  var step = (typeof surfSlabLoopStep != "undefined") ? surfSlabLoopStep : 0;
+  if (step < 1 || step > 14 || typeof surfSlabLoopSets == "undefined") { return; }
+  var def = surfSlabLoopSets[step];
+  if (!def) { return; }
+  var raw = surfSlabFieldNum("surfSlabLoopVal");
+  if (!isFinite(raw)) {
+    surfSlabRender();
+    surfSlabMsg(def.label + " was NOT set - that is not a number. Type the reading (in " + surfSlabUnitWord() + ") and press Enter. Nothing was captured.");
+    return;
+  }
+  var mm = surfSlabToMm(raw);
+  if (def.kind == "z") {
+    if (!surfSlabLoopLandZ(def.point, mm)) { surfSlabRender(); surfSlabMsg(def.label + " was NOT set - that height has nowhere to land yet. Set this point's corner readings first, then its height."); return; }
+  } else {
+    if (!surfSlabCornerEdits[def.corner]) { surfSlabCornerEdits[def.corner] = {}; }
+    surfSlabCornerEdits[def.corner][def.kind] = mm;
+    surfSlabLoopRefit();
+    surfSlabSavePoints();
+    surfSlabSummaryUpdate();
+  }
+  var done = step >= 14;
+  surfSlabLoopStep = done ? 15 : step + 1;
+  if (done) { surfSlabLoopDroRestore(); }
+  if (typeof surfJogContinuousOn == "function" && surfJogContinuousOn()) {
+    if (typeof surfJogTravelStop == "function") { surfJogTravelStop(); }
+    if (typeof surfJogSetContinuous == "function") { surfJogSetContinuous("slab", false); }
+  }
+  surfSlabRender();
+  if (done) { surfSlabMsg("The loop is walked - all four corners and all six heights are in, from one trip around the slab."); }
+  else { surfSlabMsg(def.label + " set from your typing - its reading is now " + surfSlabFmt(mm) + " " + surfSlabUnitWord() + ". Nothing else changed."); }
+}
+function surfSlabLoopKey(ev) {
+  if (ev && (ev.key == "Enter" || ev.keyCode == 13)) {
+    if (ev.preventDefault) { ev.preventDefault(); }
+    surfSlabLoopTyped();
+  }
+}
+
+// --- SBL Live DRO in the wizard (surfacing-v48, v3.6.0) BEGIN ---
+// RULING 4 (Dennis, Dec 14 2026): a live DRO inside the
+// wizard. The capture and review screens carry the
+// machine's live work position in the Set column, kept
+// fresh by a light timer while the capture dialogue is
+// open; the timer puts itself away once the dialogue's
+// element is gone (the dialogue closed), so nothing
+// polls a closed wizard.
+var surfSlabDroTimer = null;
+var surfSlabDroMisses = 0;
+function surfSlabDroText() {
+  var st = (typeof surfStatus == "function") ? surfStatus() : null;
+  var w = (st && st.machine && st.machine.position) ? st.machine.position.work : null;
+  if (!w || !isFinite(w.x) || !isFinite(w.y) || !isFinite(w.z)) { return "<b>Machine:</b> no position reading yet"; }
+  return "<b>Machine:</b> X " + surfSlabFmt(w.x) + " &middot; Y " + surfSlabFmt(w.y) + " &middot; Z " + surfSlabFmt(w.z) + " " + surfSlabUnitWord();
+}
+function surfSlabDroHtml() {
+  return "<div id='surfSlabDro' style='border:1px solid #888; border-radius:6px; padding:6px 8px; margin:0 0 10px; font-size:1.05em;'>" + surfSlabDroText() + "</div>";
+}
+function surfSlabDroTick() {
+  var el = document.getElementById("surfSlabDro");
+  if (!el) {
+    surfSlabDroMisses++;
+    if (surfSlabDroMisses >= 8 && surfSlabDroTimer) { clearInterval(surfSlabDroTimer); surfSlabDroTimer = null; }
+    return;
+  }
+  surfSlabDroMisses = 0;
+  el.innerHTML = surfSlabDroText();
+}
+function surfSlabDroWatch() {
+  if (surfSlabDroTimer) { return; }
+  surfSlabDroMisses = 0;
+  surfSlabDroTimer = setInterval(function() { try { surfSlabDroTick(); } catch (eDro) {} }, 250);
+}
+// --- SBL Live DRO in the wizard (surfacing-v48, v3.6.0) END -----
+
+// --- SBL Dimensioning walk (surfacing-v48, v3.6.0, Dec 15 2026) BEGIN ---
+// THE DIMENSIONING WALK -- the Dimension Wizard's own
+// capture, a SEPARATE tool from the surfacing loop walk
+// (Dennis's standing rule, Dec 14 2026 20:45 EST:
+// "surface flattened and dimensioner are their own
+// animal"). Six stops in the dimensioning order of the
+// LOCKED spec (dimensioning-and-machine-design.md, as
+// amended by Dennis's Dec 14 2026 rulings): 1 front-left
+// corner, 2 left middle, 3 back-left corner, 4 back-
+// right corner, 5 right middle, 6 front-right corner --
+// and EVERY stop sets its own Xn, Yn and Zn right there
+// (the dimensioning renumbering: a stop's readings carry
+// the STOP's number, so the middles have X and Y of
+// their own -- a bowed edge is measured where it bows,
+// never assumed onto the corner line). Corner stops
+// also write the shared corner-edit store (their slot
+// is their point index, as everywhere since the slot
+// fix), so the review, the dimension-to math and the
+// generator downstream read a dimensioning capture
+// exactly like any other capture.
+// Each reading at a stop can be Set from the live
+// position, typed (Enter commits), or Probed: corner
+// readings probe their edges off the locked map, and a
+// middle's X probes its side edge -- the bowed-edge
+// measurement itself. A middle's Y is where the
+// operator points the bit along the edge, so it carries
+// no probe: there is no edge across that travel to
+// touch, and the panel says so.
+// THE BIT-EDGE OFFSET: at a machine travel limit the
+// bit's CENTRE cannot always reach the line (Dennis,
+// Dec 14 2026: he set Y1 = -0.576 with the bit's edge
+// on the line because the centre could go no further).
+// With "I am entering the bit's edge" ticked, an X/Y
+// reading is taken as the bit EDGE's position and the
+// stored reading is moved half a bit diameter toward
+// the slab's inside -- the centre position the program
+// works from.
+var surfDimStep = 0;
+var surfDimReadings = {};
+var surfDimEdgeMode = false;
+var surfDimStops = [null,
+  { n: 1, point: 0, cornerSlot: 0, name: "front-left corner", xSide: -1, ySide: -1 },
+  { n: 2, point: 1, cornerSlot: -1, name: "left middle", xSide: -1, ySide: 0 },
+  { n: 3, point: 2, cornerSlot: 2, name: "back-left corner", xSide: -1, ySide: 1 },
+  { n: 4, point: 3, cornerSlot: 3, name: "back-right corner", xSide: 1, ySide: 1 },
+  { n: 5, point: 4, cornerSlot: -1, name: "right middle", xSide: 1, ySide: 0 },
+  { n: 6, point: 5, cornerSlot: 5, name: "front-right corner", xSide: 1, ySide: -1 }];
+
+function surfDimLabel(stop, kind) { return (kind == "x" ? "X" : (kind == "y" ? "Y" : "Z")) + stop.n; }
+function surfDimKey(stop, kind) { return kind + stop.n; }
+function surfDimReading(stop, kind) { var v = surfDimReadings[surfDimKey(stop, kind)]; return (typeof v == "number" && isFinite(v)) ? v : null; }
+function surfDimStopDone(stop) { return surfDimReading(stop, "x") !== null && surfDimReading(stop, "y") !== null && surfDimReading(stop, "z") !== null; }
+
+function surfDimAdjust(stop, kind, mm) {
+  // The bit-edge offset, when it is ticked: the reading
+  // handed in is where the bit's EDGE sits; the stored
+  // reading is the bit CENTRE's position with the edge
+  // on that same line -- half a diameter inward from
+  // the side the reading belongs to.
+  if (!surfDimEdgeMode || (kind != "x" && kind != "y")) { return mm; }
+  var dia = surfSlabFormDiaMm();
+  if (!isFinite(dia) || dia <= 0) { return mm; }
+  var side = (kind == "x") ? stop.xSide : stop.ySide;
+  if (!side) { return mm; }
+  return mm + (side < 0 ? dia / 2 : -dia / 2);
+}
+
+function surfDimLand(stop) {
+  // A stop with all three readings lands its point --
+  // in walk order, through the same push a capture
+  // uses; a re-set stop updates its point in place.
+  if (!surfDimStopDone(stop)) { return false; }
+  var pt = { x: surfDimReading(stop, "x"), y: surfDimReading(stop, "y"), z: surfDimReading(stop, "z") };
+  if (stop.cornerSlot >= 0) {
+    if (!surfSlabCornerEdits[stop.cornerSlot]) { surfSlabCornerEdits[stop.cornerSlot] = {}; }
+    surfSlabCornerEdits[stop.cornerSlot].x = pt.x;
+    surfSlabCornerEdits[stop.cornerSlot].y = pt.y;
+  }
+  if (stop.point < surfSlabPoints.length) {
+    surfSlabPoints[stop.point] = pt;
+    surfSlabRestoredSet = false;
+    if (surfSlabPoints.length >= 6) { surfSlabConfirmStep = true; }
+    surfSlabSavePoints();
+    surfSlabSummaryUpdate();
+    return true;
+  }
+  if (stop.point == surfSlabPoints.length && surfSlabPoints.length < 6) {
+    surfSlabPushPoint(pt);
+    return true;
+  }
+  return false;
+}
+
+function surfDimStore(stop, kind, mm, how) {
+  surfDimReadings[surfDimKey(stop, kind)] = mm;
+  var landed = surfDimLand(stop);
+  if (typeof surfJogContinuousOn == "function" && surfJogContinuousOn()) {
+    if (typeof surfJogTravelStop == "function") { surfJogTravelStop(); }
+    if (typeof surfJogSetContinuous == "function") { surfJogSetContinuous("slab", false); }
+  }
+  surfSlabRender();
+  surfSlabMsg(surfDimLabel(stop, kind) + " set (" + how + ") - stop " + stop.n + " (" + stop.name + ") now reads " +
+    (surfDimReading(stop, "x") !== null ? "X " + surfSlabFmt(surfDimReading(stop, "x")) : "X -") + ", " +
+    (surfDimReading(stop, "y") !== null ? "Y " + surfSlabFmt(surfDimReading(stop, "y")) : "Y -") + ", " +
+    (surfDimReading(stop, "z") !== null ? "Z " + surfSlabFmt(surfDimReading(stop, "z")) : "Z -") + " " + surfSlabUnitWord() +
+    (landed ? ". The point is captured." : "."));
+}
+
+function surfDimGuards(label, verb) {
+  // SBL (v3.6.0 amend 6): the guards name the action
+  // that was pressed -- a Probe press was refused
+  // with the Set wording ("was NOT set... then
+  // Set") because both callers shared one text
+  // (audit B NUANCE-8). The verb defaults to Set
+  // and its three texts are byte-identical to
+  // before; the probe caller passes "Probe" and
+  // hears its own words, matching the per-box
+  // probe guards.
+  var v = verb || "Set";
+  var past = (v == "Probe") ? "probed" : "set";
+  if (!surfMeasureConnected()) { surfSlabRender(); surfSlabMsg(label + " was NOT " + past + " - not connected to the machine. Connect first, then " + v + "."); return false; }
+  if (surfJobRunning()) { surfSlabRender(); surfSlabMsg(label + " was NOT " + past + " - a job is running. " + v + "s wait until it finishes."); return false; }
+  if ((typeof surfStartupLocked == "function") && surfStartupLocked()) { surfSlabRender(); surfSlabMsg(label + " was NOT " + past + " - the machine is locked. Clear the alarm and home it first (the red banner at the top of the main window walks you through it), then " + v + "."); return false; }
+  return true;
+}
+
+function surfDimSet(kind) {
+  var stop = surfDimStops[surfDimStep];
+  if (!stop) { return; }
+  var label = surfDimLabel(stop, kind);
+  if (!surfDimGuards(label)) { return; }
+  var st = surfStatus();
+  var w = (st && st.machine && st.machine.position) ? st.machine.position.work : null;
+  if (!w || typeof w[kind] != "number" || !isFinite(w[kind])) { surfSlabRender(); surfSlabMsg(label + " was NOT set - no live position reading from the machine yet. Give it a moment, then Set again."); return; }
+  surfDimStore(stop, kind, surfDimAdjust(stop, kind, w[kind]), "the live reading");
+}
+
+function surfDimTyped(kind) {
+  var stop = surfDimStops[surfDimStep];
+  if (!stop) { return; }
+  var label = surfDimLabel(stop, kind);
+  var raw = surfSlabFieldNum("surfDimVal" + label);
+  if (!isFinite(raw)) { surfSlabRender(); surfSlabMsg(label + " was NOT set - that is not a number. Type the reading (in " + surfSlabUnitWord() + ") and press Enter. Nothing was captured."); return; }
+  surfDimStore(stop, kind, surfDimAdjust(stop, kind, surfSlabToMm(raw)), "typed");
+}
+function surfDimKeyHandler(ev, kind) {
+  if (ev && (ev.key == "Enter" || ev.keyCode == 13)) {
+    if (ev.preventDefault) { ev.preventDefault(); }
+    surfDimTyped(kind);
+  }
+}
+
+function surfDimProbeDir(stop, kind) {
+  if (kind == "z") { return { axis: "Z", dir: -1 }; }
+  if (kind == "x") { return stop.xSide ? { axis: "X", dir: stop.xSide } : null; }
+  if (kind == "y") { return stop.ySide ? { axis: "Y", dir: stop.ySide } : null; }
+  return null;
+}
+
+function surfDimProbe(kind) {
+  var stop = surfDimStops[surfDimStep];
+  if (!stop) { return; }
+  var label = surfDimLabel(stop, kind);
+  var pd = surfDimProbeDir(stop, kind);
+  if (!pd) { surfSlabRender(); surfSlabMsg(label + " has no probe - it is where you point the bit along the edge, not an edge to touch. Jog to the spot and Set it, or type it."); return; }
+  if (!surfDimGuards(label, "Probe")) { return; }
+  if (!surfSlabProbeTested) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - the touch test has not been passed yet in this session. Foil tape on the edge, clip on the bit, SPINDLE OFF: press Touch test in the probe panel below, then touch the bit to the foil so the program can see the circuit work. No test, no probing."); return; }
+  if (surfSlabProbePending) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - the " + surfSlabProbePending.label + " probe is still running. One probe at a time; let it land first."); return; }
+  if (surfSlabProbePinOn()) { surfSlabRender(); surfSlabMsg(label + " was NOT probed - the probe already reads TRIGGERED before the move even starts. Clear that, then Probe again."); return; }
+  var before = surfSlabProbeResult();
+  surfSlabProbePending = {
+    label: label, def: { kind: kind }, dim: { n: stop.n, kind: kind }, axis: pd.axis, dir: pd.dir,
+    before: before ? { x: before.x, y: before.y, z: before.z, state: before.state } : null,
+    sawPin: false, since: Date.now()
+  };
+  sendGcode("G21 G91 G38.2 " + pd.axis + (pd.dir * SURF_PROBE_DIST_MM).toFixed(1) + " F" + SURF_PROBE_FEED + "\nG90\n");
+  surfSlabProbeWatch();
+  surfSlabRender();
+  surfSlabMsg("Probing " + label + " - the machine is feeling for the " + (kind == "z" ? "top face" : "edge") + ", spindle OFF. Keep clear; the reading lands the moment the bit touches the foil.");
+}
+
+function surfDimProbeLand(p, val) {
+  var stop = surfDimStops[p.dim.n];
+  if (!stop) { return; }
+  if (typeof val != "number" || !isFinite(val)) {
+    surfSlabRender();
+    surfSlabMsg(p.label + " was NOT probed - the probe touched, but its position could not be read back. Nothing was captured. Probe again.");
+    return;
+  }
+  surfDimStore(stop, p.dim.kind, surfDimAdjust(stop, p.dim.kind, val), "the probe's own reading");
+}
+
+function surfDimStart() { surfDimStep = 1; surfSlabRender(); }
+function surfDimStopWalk() { surfDimStep = 0; surfSlabRender(); }
+function surfDimNext() {
+  if (surfDimStep >= 1 && surfDimStep < 6) { surfDimStep++; }
+  else if (surfDimStep == 6) { surfDimStep = 7; }
+  surfSlabRender();
+}
+function surfDimBack() { if (surfDimStep > 1) { surfDimStep--; } surfSlabRender(); }
+function surfDimEdgeToggle(on) { surfDimEdgeMode = !!on; surfSlabRender(); }
+
+function surfDimPanelHtml() {
+  var head = "<div style='border:2px solid #2e9e4f; padding:8px; margin-bottom:8px;'>";
+  if (surfDimStep == 0) {
+    return head + "<b>Dimensioning - measure the slab in one walk:</b> six stops in the dimensioning order (1 front-left corner, 2 left middle, 3 back-left corner, 4 back-right corner, 5 right middle, 6 front-right corner), and at every stop you set that stop's own X, Y and height - the middles carry X and Y of their own, so a bowed edge is measured where it bows. <button class='button success' onclick='surfDimStart()'>Walk me around the slab</button></div>";
+  }
+  if (surfDimStep == 7) {
+    return head + "<b>The dimensioning walk is walked.</b> All six stops are in - corners and middles alike, each with its own X, Y and height. <button class='button small' onclick='surfDimStart()'>Walk it again</button></div>";
+  }
+  var stop = surfDimStops[surfDimStep];
+  var marks = "";
+  for (var k = 1; k <= 6; k++) {
+    marks += (k > 1 ? " &middot; " : "") + (surfDimStopDone(surfDimStops[k]) ? "<b class='fg-green'>" + k + " set</b>" : (k == surfDimStep ? "<b>" + k + "</b>" : "" + k));
+  }
+  var rows = "";
+  ["x", "y", "z"].forEach(function(kind) {
+    var label = surfDimLabel(stop, kind);
+    var v = surfDimReading(stop, kind);
+    var pd = surfDimProbeDir(stop, kind);
+    rows += "<p style='margin:3px 0;'><b>" + label + "</b> " + ((v === null) ? "<span class='fg-gray'>not set</span>" : surfSlabFmt(v) + " " + surfSlabUnitWord()) +
+      " <input id='surfDimVal" + label + "' type='number' step='any' style='width:100px;' onkeydown='surfDimKeyHandler(event, \"" + kind + "\")'>" +
+      " <button class='button small' onclick='surfDimTyped(\"" + kind + "\")'>Set typed</button>" +
+      " <button class='button small success' onclick='surfDimSet(\"" + kind + "\")'>Set " + label + "</button>" +
+      (pd ? " <button class='button small' onclick='surfDimProbe(\"" + kind + "\")'>Probe " + label + "</button>" : " <span style='font-size:0.85em;'>(no probe - this one is where you point the bit)</span>") + "</p>";
+  });
+  return head +
+    "<b>Dimensioning walk - stop " + stop.n + " of 6: the " + stop.name + "</b>" +
+    "<p style='font-size:0.9em; margin:4px 0;'>" + marks + "</p>" +
+    rows +
+    "<p style='margin:4px 0;'><label style='cursor:pointer;'><input type='checkbox'" + (surfDimEdgeMode ? " checked" : "") + " onchange='surfDimEdgeToggle(this.checked)'> I am entering the bit's EDGE, not its centre</label> - at a travel limit, jog until the bit's edge is on the line and Set: the stored reading is moved half a bit diameter inward, to the centre the program works from.</p>" +
+    "<p style='margin:4px 0;'>" + (surfDimStep > 1 ? "<button class='button' onclick='surfDimBack()'>Back</button> " : "") +
+    "<button class='button primary' onclick='surfDimNext()'>" + (surfDimStep == 6 ? "Finish the walk" : "Next stop") + "</button> " +
+    "<button class='button' onclick='surfDimStopWalk()'>Stop the walk</button></p>" +
+    ((typeof surfSlabProbePanelHtml == "function") ? surfSlabProbePanelHtml() : "") +
+    "</div>";
+}
+// --- SBL Dimensioning walk (surfacing-v48, v3.6.0, Dec 15 2026) END -----
+
 // --- SBL Per-box Set (surfacing-v41, v3.5.5, Dec 13 2026) BEGIN ---
 // EVERY BOX ITS OWN SET -- Dennis, at the machine on v3.5.4
 // (Dec 13 2026 ~17:51 EST): "The word set is actually there.
@@ -3578,6 +4427,7 @@ function surfSlabProbeCapture(p, val) {
   // summary tail a Set runs. A probed set and a manual
   // set of the same touch are the same capture, and
   // build the same job.
+  if (p.dim) { surfDimProbeLand(p, val); return; }
   var def = p.def, label = p.label;
   function probeForceJogOff() {
     if (typeof surfJogContinuousOn == "function" && surfJogContinuousOn()) {
@@ -3681,8 +4531,10 @@ function surfSlabLoopPanelHtml() {
       "<p>" + def.body + "</p>" +
       "<p style='font-size:0.9em;'>" + marks + "</p>" +
       "<p><button class='button success' onclick='surfSlabLoopSet()'>Set " + def.label + "</button> " +
+      "<button class='button' onclick='surfSlabBoxProbe(\"" + def.label + "\")'>Probe " + def.label + "</button> " +
       (step > 1 ? "<button class='button' onclick='surfSlabLoopBack()'>Back</button> " : "") +
-      "<button class='button' onclick='surfSlabLoopStop()'>Stop the walk</button></p></div>";
+      "<button class='button' onclick='surfSlabLoopStop()'>Stop the walk</button></p>" +
+      "<p style='margin:4px 0;'>Or type " + def.label + " and press Enter: <input id='surfSlabLoopVal' type='number' step='any' style='width:110px;' onkeydown='surfSlabLoopKey(event)'> " + surfSlabUnitWord() + " <button class='button small' onclick='surfSlabLoopTyped()'>Set typed " + def.label + "</button></p></div>";
   }
   if (step == 15) {
     return "<div style='border:2px solid #2e9e4f; padding:8px; margin-bottom:8px;'><b>The loop is walked.</b> All four corners and all six heights came in on one trip around the slab. <button class='button small' onclick='surfSlabLoopStart()'>Walk it again</button></div>";
@@ -3692,6 +4544,7 @@ function surfSlabLoopPanelHtml() {
   }
   return "";
 }
+var surfFeedTouched = false;
 // SBL (v3.3.0, Dec 13 2026): the Tool Setup pick on Stage 1 --
 // the lists come from the setup data (main program), and Ask
 // fills Feedrate and RPM with the setup's answer for THIS
@@ -3710,6 +4563,16 @@ function surfLibFill() {
     $("#surfLibWood").html(woodOpts);
     if (curBit && sblById(lib.bits, curBit)) { $("#surfLibBit").val(curBit); }
     if (curWood && sblById(lib.woods, curWood)) { $("#surfLibWood").val(curWood); }
+    // SBL (v3.6.0): the flutes pick rides beside the bit
+    // pick -- O-flute (the letter O, one cutting edge in
+    // the math) through 4. It opens on the picked bit's
+    // own flute count; changing it re-runs Ask at once,
+    // so feed and RPM follow the flutes live.
+    var flBit = sblById(lib.bits, $("#surfLibBit").val());
+    var flOpts = "";
+    ["O", "1", "2", "3", "4"].forEach(function(f) { flOpts += "<option value='" + f + "'>" + (f == "O" ? "O-flute" : (f + (f == "1" ? " flute" : " flutes"))) + "</option>"; });
+    $("#surfLibFlutes").html(flOpts);
+    if (flBit) { $("#surfLibFlutes").val(flBit.fluteO ? "O" : String(flBit.flutes || 2)); }
   } catch (e) {}
 }
 function surfLibAsk() {
@@ -3720,13 +4583,54 @@ function surfLibAsk() {
   var lib = sblLibLoad();
   var prof = sblMachineLoad();
   if (!prof) { say("Tell the program your machine first - Wizards &amp; Tools, This Is My Machine - then your tool setup can speak to it."); return; }
-  var adv = sblLibAdvice(prof, lib, $("#surfLibBit").val(), $("#surfLibWood").val());
+  var flVal = $("#surfLibFlutes").val();
+  var flOverride = null;
+  if (flVal == "O") { flOverride = 1; }
+  else if (flVal) { var flN = parseInt(flVal, 10); if (isFinite(flN) && flN >= 1 && flN <= 4) { flOverride = flN; } }
+  var adv = sblLibAdvice(prof, lib, $("#surfLibBit").val(), $("#surfLibWood").val(), flOverride);
   if (!adv) { say("The tool setup has no answer for that pick yet."); return; }
   var feedDisp = (typeof surfCurrentUnits != "undefined" && surfCurrentUnits == "in") ? adv.feedIpm : Math.round(adv.feedIpm * 25.4);
-  $("#surfaceFeedrate").val(feedDisp);
+  // SBL (v3.6.0, evening-video fix): a feedrate Dennis
+  // TYPED is his override and it PERSISTS -- Ask never
+  // overwrites it (on the Dec 14 test his typed 120
+  // in/min fell back to the setup's 80 when the flow
+  // re-ran Ask). The setup's answer still shows in the
+  // line below, and RPM still fills in.
+  var feedKept = (typeof surfFeedTouched != "undefined" && surfFeedTouched);
+  if (!feedKept) { $("#surfaceFeedrate").val(feedDisp); }
   $("#surfaceRPM").val(adv.rpm);
+  // SBL (v3.6.0 amend 5, Dec 15 2026): the picked
+  // bit's DIAMETER rides along with the feed and
+  // RPM. Until now Ask filled those two and left
+  // the Bit Diameter box holding whatever was
+  // typed or restored, so picking the 1-1/4 in
+  // surfacing bit over a box still saying 0.25
+  // generated the job from the STALE diameter --
+  // the raster spacing, stepover and depth math
+  // all key off that field -- while feed and RPM
+  // followed the new bit, with nothing on screen
+  // flagging the mismatch (Finding 4 of the
+  // 20261214_180113 video analysis; Dennis's go,
+  // Dec 15 2026 ~16:12 EST: "Start building").
+  // The library record stores diaMm; the box
+  // shows the screen's units, formatted the way
+  // the length fields are formatted on a unit
+  // switch (surfFmt, 3 places). The write sits
+  // ahead of the form save below, so the store
+  // keeps it exactly as it keeps the feed and
+  // RPM. And because the flutes pick's onchange
+  // re-runs this very function, the diameter --
+  // which does not depend on the flutes -- is
+  // rewritten on that path too: once a bit is
+  // picked and Ask has run, it can never be
+  // left stale.
+  var libBit = (typeof sblById == "function") ? sblById(lib.bits, $("#surfLibBit").val()) : null;
+  if (libBit && typeof libBit.diaMm == "number" && isFinite(libBit.diaMm) && libBit.diaMm > 0) {
+    var diaDisp = (typeof surfCurrentUnits != "undefined" && surfCurrentUnits == "in") ? libBit.diaMm / 25.4 : libBit.diaMm;
+    $("#surfaceDiameter").val(surfFmt(diaDisp, 3));
+  }
   if (typeof surfFormSaveNow == "function") { surfFormSaveNow(); }
-  say("<b>" + adv.text + "</b> Feedrate and RPM are filled in above - change them if you know better.");
+  say("<b>" + adv.text + "</b> " + (feedKept ? "Your typed feedrate stands - Ask did not overwrite it. RPM and bit diameter are filled in above." : "Feedrate, RPM and bit diameter are filled in above - change them if you know better."));
 }
 function surfSlabAddCircleZ() {
   // SBL (v3.1.14, Dennis 21:51 EST: "maybe next to 1 red
@@ -4501,8 +5405,8 @@ function surfSlabSvgPoints() {
     var xv = cp ? surfSlabFmt(cp.x) : "-";
     var yv = cp ? surfSlabFmt(cp.y) : "-";
     var inStyle = captured ? "width:104px; font-size:13px; font-weight:bold; color:#222222;" : "width:104px; font-size:13px; color:#8a8a8a;";
-    boxes += "<div style='position:absolute; " + boxPos[cn].x + " font-size:13px; color:#222222; white-space:nowrap;'>" + "<b style='font-size:15px;'>" + cornerNames[cn - 1][0] + "</b> set: <input id='surfSlabCnr" + cornerNames[cn - 1][0] + "' type='number' style='" + inStyle + "' value='" + xv + "' onchange='surfSlabEditCorner(" + ci + ", \"x\")'></div>";
-    boxes += "<div style='position:absolute; " + boxPos[cn].y + " font-size:13px; color:#222222; white-space:nowrap;'>" + "<b style='font-size:15px;'>" + cornerNames[cn - 1][1] + "</b> set: <input id='surfSlabCnr" + cornerNames[cn - 1][1] + "' type='number' style='" + inStyle + "' value='" + yv + "' onchange='surfSlabEditCorner(" + ci + ", \"y\")'></div>";
+    boxes += "<div style='position:absolute; " + boxPos[cn].x + " font-size:13px; color:#222222; white-space:nowrap;'>" + "<b style='font-size:15px;'>" + cornerNames[cn - 1][0] + "</b> set: <input id='surfSlabCnr" + cornerNames[cn - 1][0] + "' type='number' style='" + inStyle + "' value='" + xv + "' onchange='surfSlabEditCorner(" + ci + ", \"x\")' onkeydown='surfSlabEnterCommit(event)'></div>";
+    boxes += "<div style='position:absolute; " + boxPos[cn].y + " font-size:13px; color:#222222; white-space:nowrap;'>" + "<b style='font-size:15px;'>" + cornerNames[cn - 1][1] + "</b> set: <input id='surfSlabCnr" + cornerNames[cn - 1][1] + "' type='number' style='" + inStyle + "' value='" + yv + "' onchange='surfSlabEditCorner(" + ci + ", \"y\")' onkeydown='surfSlabEnterCommit(event)'></div>";
   }
   // SBL (v3.4.1): the two caption lines ride UNDER the
   // picture as ordinary HTML -- body size, wrapped, clear
@@ -4631,6 +5535,23 @@ function surfSlabSvgQuad() {
   return s;
 }
 
+var surfSlabReviewBack = false;
+function surfSlabBackToCapture() {
+  // SBL (v3.6.0, evening-video fix): THE ROAD BACK from
+  // the review. The Dec 14 test dead-ended here -- a
+  // wrong point on the review had no way back to the
+  // capture screen short of Undo. Back keeps every
+  // point; the capture screen renders with the set
+  // standing, and Back to the review returns.
+  surfSlabReviewBack = true;
+  surfSlabConfirmStep = false;
+  surfSlabRender();
+  surfSlabMsg("Back at the points - fix what is wrong, then Back to the review. Not one point is lost.");
+}
+function surfSlabBackToReview() {
+  surfSlabReviewBack = false;
+  surfSlabRender();
+}
 function surfSlabConfirmCorners() {
   // SBL (v3.1.14): Confirm -- on to the review / plan,
   // exactly as the flow ran before the gate existed. The
@@ -4678,11 +5599,20 @@ function surfSlabMsg(txt) {
 }
 
 function surfSlabJogStepVal() {
-  return surfCurrentUnits == "in" ? surfSlabJogStepIn * 25.4 : surfSlabJogStepMm;
+  // SBL (v3.6.0, evening-video fix): ONE step setting
+  // for the whole wizard. Through v3.5.10 the slab pad
+  // and the measure/zero pads kept SEPARATE step state
+  // (surfSlabJogStepIn vs surfJogStepIn, with different
+  // defaults), so a 0.01 in step chosen on one pad was
+  // a 0.100 in step on the other -- the Dec 14 video's
+  // "0.01 travelled ~0.100" defect. Both pads now read
+  // and write the ONE setting (surfJogStepVal /
+  // surfJogStepIn / surfJogStepMm).
+  return surfJogStepVal();
 }
 
 function surfSlabJogSetStep(v) {
-  if (surfCurrentUnits == "in") { surfSlabJogStepIn = v; } else { surfSlabJogStepMm = v; }
+  if (surfCurrentUnits == "in") { surfJogStepIn = v; } else { surfJogStepMm = v; }
   surfSlabRender();
 }
 
@@ -4707,7 +5637,7 @@ function surfSlabJog(axis, sign) {
 
 function surfSlabJogPad() {
   var steps = surfCurrentUnits == "in" ? [1, 0.1, 0.01, 0.001] : [25, 5, 0.5, 0.05];
-  var cur = surfCurrentUnits == "in" ? surfSlabJogStepIn : surfSlabJogStepMm;
+  var cur = surfCurrentUnits == "in" ? surfJogStepIn : surfJogStepMm;
   var unitWord = surfCurrentUnits == "in" ? "in" : "mm";
   var btns = "";
   for (var i = 0; i < steps.length; i++) {
@@ -4759,7 +5689,7 @@ function surfSlabRows() {
     for (var i = 0; i < surfSlabPoints.length; i++) {
       var p = surfSlabPoints[i];
       var val = axes[a][0] == "X" ? p.x : (axes[a][0] == "Y" ? p.y : p.z);
-      rows += "<td style='padding:1px 3px;'><input id='surfSlabPt" + i + axes[a][0] + "' type='number' style='width:104px;' value='" + surfSlabFmt(val) + "' onchange='surfSlabEditPoint(" + i + ")'></td>"; // SBL (v3.4.1): 104px, matching the diagram set boxes -- 7-character values in full
+      rows += "<td style='padding:1px 3px;'><input id='surfSlabPt" + i + axes[a][0] + "' type='number' step='any' style='width:104px;' value='" + surfSlabFmt(val) + "' onchange='surfSlabEditPoint(" + i + ")' onkeydown='surfSlabEnterCommit(event)'></td>"; // SBL (v3.4.1): 104px, matching the diagram set boxes -- 7-character values in full
     }
     rows += "</tr>";
   }
@@ -4777,6 +5707,9 @@ function surfSlabOpen() {
   surfSlabRestoredSet = surfSlabPoints.length >= 6;
   surfSlabLoopStep = 0;
   surfSlabLoopLanded = {};
+  surfDimStep = 0;
+  surfDimReadings = {};
+  surfSlabReviewBack = false;
   // SBL (v3.5.7, Dec 14 2026): a new capture session
   // starts unproven -- the probe touch test must be
   // passed again before the first probe of THIS
@@ -4807,7 +5740,7 @@ function surfSlabOpen() {
     surfSlabZeroed = true;
   }
   Metro.dialog.create({
-    title: "<i class='fas fa-ruler'></i> Slab Flattening - Capture The Six Heights",
+    title: "<i class='fas fa-ruler'></i> " + ((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? "Dimension Wizard - Capture The Six Points" : "Slab Flattening - Capture The Six Heights"),
     content: '<div style="overflow-x:hidden; padding-right:6px;"><div id="surfSlabBody"></div></div>',
     toTop: true,
     width: 'fit-content',
@@ -4819,6 +5752,11 @@ function surfSlabOpen() {
     }]
   });
   surfSlabRender();
+  surfSlabDroWatch();
+  // SBL (v3.6.0 amend 4): take the carried geometry
+  // if Stage 2 was moved, and note this dialog's
+  // opened geometry like every stage in the chain.
+  if (typeof surfStageApplyTo == "function") { surfStageApplyTo("surfSlabBody"); }
 }
 
 function surfSlabRender() {
@@ -4924,10 +5862,9 @@ function surfSlabRender() {
   // green, the X1-X4 / Y1-Y4 set boxes outside the
   // outline, no red, no Z box. The capture screen itself
   // is unchanged.
-  if (surfSlabPoints.length >= 6) {
+  if (surfSlabPoints.length >= 6 && !surfSlabReviewBack) {
     var sideBlock = side2
-      ? "<p><b>What is your finish height?</b> Side 1 is true and on the wasteboard by now, so Side 2 can be flattened to an exact final thickness. Enter it here - the passes below are worked out from the flipped slab's heights down to that height, in your Cut Depth per Pass.</p>" +
-        "<p>Finish height: <input id='surfSlabFinishIn' type='number' style='width:110px;' value='" + $("#surfaceSlabFinish").val() + "' oninput='surfSlabFinishTyped()'> " + surfSlabUnitWord() + "</p>"
+      ? "<p><b>What is your finish height?</b> Side 1 is true and on the wasteboard by now, so Side 2 can be flattened to an exact final thickness. Finish height and finished thickness are the same number (Dennis's ruling), so there is ONE input for it: the <b>Finished thickness</b> in the dimension-to line on the left. The passes below are worked out from the flipped slab's heights down to that height, in your Cut Depth per Pass.</p>"
       : "<center>" + surfSlabSvgFlip() + "</center>" +
         "<p>When this job finishes: <b>flip the slab over</b>, put the flat face down, reopen this wizard, choose <b>Side 2</b>, capture the six heights again, and tell it the finish height. That is the whole un-cupping job: Side 1, flip, Side 2.</p>";
     $("#surfSlabBody").html(
@@ -4937,16 +5874,17 @@ function surfSlabRender() {
       "<div style='display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start;'>" +
       "<div style='flex:1 1 300px; min-width:260px;'>" +
       "<center>" + surfSlabSvgPoints() + "</center>" +
-      "<p><b>Finished size (dimension to)</b> - anchored at true 0,0, worked from the initial coordinates set: Width <input id='surfSlabTargetXIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetX") + "' oninput='surfSlabTargetTyped()'> x Deep <input id='surfSlabTargetYIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetY") + "' oninput='surfSlabTargetTyped()'> x Finished thickness <input id='surfSlabFinalDepthIn' type='number' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabFinalDepth") + "' oninput='surfSlabFinalDepthTyped()'> " + surfSlabUnitWord() + " - leave blank for the measured size. When a size is entered, 0,0 is recalculated for the dimensioned piece and stored. A finished thickness planes the piece down to exactly that thickness; a size the measured slab cannot give is refused out loud.</p>" +
+      "<p><b>Finished size (dimension to)</b> - anchored at true 0,0, worked from the initial coordinates set: Width <input id='surfSlabTargetXIn' type='number' step='any' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetX") + "' oninput='surfSlabTargetTyped()'> x Deep <input id='surfSlabTargetYIn' type='number' step='any' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabTargetY") + "' oninput='surfSlabTargetTyped()'> x Finished thickness <input id='surfSlabFinalDepthIn' type='number' step='any' style='width:90px;' value='" + surfSlabTargetDisp("#surfaceSlabFinalDepth") + "' oninput='surfSlabFinalDepthTyped()'> " + surfSlabUnitWord() + " - leave blank for the measured size. When a size is entered, 0,0 is recalculated for the dimensioned piece and stored. A finished thickness planes the piece down to exactly that thickness; a size the measured slab cannot give is refused out loud.</p>" +
       "<p>Every number below is editable - type over any of them and the plan is reworked from what you typed.</p>" +
       "<p>" + surfSlabRows() + "</p>" +
       "<div id='surfSlabPlan' style='margin:8px 0;'>" + surfPlanHtml + "</div>" +
       "</div>" +
       "<div style='flex:1 1 300px; min-width:260px;'>" +
+      surfSlabDroHtml() +
       sideBlock +
       "<p id='surfSlabMsg' class='fg-cyan'></p>" +
       "<p>Press <b>Done</b>, then <b>Build the job</b> on the wizard's second screen.</p>" +
-      "<p><button class='button' onclick='surfSlabUndo()'>Undo last point</button> <button class='button' onclick='surfSlabClear()'>Clear all captured points</button></p>" +
+      "<p><button class='button primary' onclick='surfSlabBackToCapture()'>Back - fix the points</button> <button class='button' onclick='surfSlabUndo()'>Undo last point</button> <button class='button' onclick='surfSlabClear()'>Clear all captured points</button></p>" +
       "</div></div>"
     );
     surfDialogRecenter("surfSlabBody");
@@ -4954,19 +5892,21 @@ function surfSlabRender() {
   }
   var next = surfSlabPoints.length + 1;
   $("#surfSlabBody").html(
-    "<p style='font-size:1.15em;'>Point <b>" + next + " of 6</b> - jog the carriage to the point, lower the bit to a touch, then Capture. The height is pulled from the machine readout.</p>" +
+    (surfSlabPoints.length >= 6 ? "<p style='font-size:1.15em;'><b>Fixing the points</b> - back from the review; every number here is live. <button class='button primary' onclick='surfSlabBackToReview()'>Back to the review</button></p>" : "<p style='font-size:1.15em;'>Point <b>" + next + " of 6</b> - jog the carriage to the point, lower the bit to a touch, then Capture. The height is pulled from the machine readout.</p>") +
     surfSlabZeroNote() + (((typeof surfSlabSaveFailed != "undefined" && surfSlabSaveFailed) || (typeof surfCupSaveFailed != "undefined" && surfCupSaveFailed)) ? "<p class='fg-red'><b>NOT SAVED:</b> the last change to these points did not reach storage - it will be lost if the program closes. Keep this window open, note the numbers, and tell Goat.</p>" : "") +
     surfProfRow +
-    "<div style='display:flex; flex-wrap:wrap; gap:16px; align-items:flex-start;'>" +
+    "<div style='display:flex; flex-wrap:wrap; gap:16px; align-items:stretch;'>" +
     "<div style='flex:1 1 300px; min-width:260px;'>" +
     "<center>" + surfSlabSvgPoints() + "</center>" +
     (surfSlabPoints.length ? "<p>Captured so far - every number is editable, type over any of them:</p><p>" + surfSlabRows() + "</p>" : "") +
     "<div id='surfSlabPlan' style='margin:8px 0;'>" + surfPlanHtml + "</div>" +
     "</div>" +
-    "<div style='flex:0 1 340px; min-width:260px;'>" +
+    "<div style='flex:0 1 320px; min-width:260px; border-left:1px solid #555; padding-left:12px;'>" +
+    surfSlabDroHtml() +
+    ((typeof surfToolMode != "undefined" && surfToolMode == "dimensioning") ? surfDimPanelHtml() : (((typeof surfSlabLoopPanelHtml == "function") ? surfSlabLoopPanelHtml() : "") + ((typeof surfSlabBoxPanelHtml == "function") ? surfSlabBoxPanelHtml() : ""))) +
+    "</div>" +
+    "<div style='flex:0 1 300px; min-width:260px;'>" +
     "<p id='surfSlabMsg' class='fg-cyan'></p>" +
-    ((typeof surfSlabLoopPanelHtml == "function") ? surfSlabLoopPanelHtml() : "") +
-    ((typeof surfSlabBoxPanelHtml == "function") ? surfSlabBoxPanelHtml() : "") +
     surfSlabJogPad() +
     ((typeof surfSlabLoopStep != "undefined" && surfSlabLoopStep >= 1 && surfSlabLoopStep <= 14) ? "" : ("<p><button class='button success' onclick='surfSlabCapture()'>Capture height</button> " +
     (surfSlabPoints.length ? "<button class='button' onclick='surfSlabUndo()'>Undo last point</button> <button class='button' onclick='surfSlabClear()'>Clear all captured points</button>" : "") + "</p>" +
@@ -4995,6 +5935,7 @@ function surfSlabSetZero() {
 }
 
 function surfSlabCapture() {
+  if (surfSlabPoints.length >= 6) { surfSlabMsg("All six points are already in - Undo the last one or Clear them all if one is wrong."); return; }
   if (!surfMeasureConnected()) {
     surfSlabMsg("Not connected to the machine - connect first, then capture.");
     return;
@@ -5026,6 +5967,10 @@ function surfSlabUndo() {
   surfSlabSavePoints();
   surfSlabSummaryUpdate();
   surfSlabRender();
+  // SBL (v3.6.0 amend 6): Undo SPEAKS, like every
+  // other capture action -- it was the one silent
+  // button on these screens (audit B NUANCE-5).
+  surfSlabMsg("Undid the last point - the list is one shorter, and the change is saved.");
 }
 
 function surfSlabClear() {
@@ -5129,6 +6074,7 @@ function surfSlabSetProfile(v) {
 function surfSlabFinishTyped() {
   var v = $("#surfSlabFinishIn").val();
   $("#surfaceSlabFinish").val(v);
+  $("#surfaceSlabFinalDepth").val(v); // SBL v3.6.0: one finish input -- the thickness holder reads the same height
   $("#surfaceCupFinished").val(v); // SBL v3.1.16 item 5: one finish input -- the cup holder reads the same height
   surfFormSaveNow(); // SBL v3.1.11: the typed finish height syncs into the form -- save it with the rest of the form
   surfSlabPlanUpdate();
@@ -5141,18 +6087,18 @@ function createSlabFlattenGcode(data) {
   var pts = data.surfaceSlabPoints || [];
   if (pts.length != 6) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Slab Flattening needs all six captured heights - capture them with the bit first (Slab Flattening on the wizard's second screen).</span>");
-    return;
+    return false;
   }
   var dia = parseFloat(data.surfaceDiameter);
   var depth = parseFloat(data.surfaceDepth);
   var feed = parseFloat(data.surfaceFeedrate);
   if (!isFinite(dia) || dia <= 0) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Slab Flattening needs the bit diameter.</span>");
-    return;
+    return false;
   }
   if (!isFinite(depth) || depth <= 0) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Slab Flattening needs a Cut Depth per Pass above zero - the passes are calculated from it.</span>");
-    return;
+    return false;
   }
   var hl = surfSlabHighLow(pts);
   var side2 = data.surfaceSlabSide == "2";
@@ -5161,11 +6107,11 @@ function createSlabFlattenGcode(data) {
   if (side2) {
     if (!isFinite(finish) || finish <= 0) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Side 2 needs a finish height above zero - the wizard asks for it at the flip.</span>");
-      return;
+      return false;
     }
     if (finish > hl.low + 1e-9) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Finish height (" + finish.toFixed(2) + "mm) is above the flipped slab's lowest point (" + hl.low.toFixed(2) + "mm) - it must be at or below it, or the low spots never clean up.</span>");
-      return;
+      return false;
     }
     floor = finish;
   }
@@ -5181,14 +6127,14 @@ function createSlabFlattenGcode(data) {
   if (!side2 && isFinite(finalDepth) && finalDepth > 0) {
     if (finalDepth > hl.low + 1e-9) {
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Your dimensions will not be sufficient for this piece. The finished thickness you asked for (" + finalDepth.toFixed(2) + "mm) is above the slab's lowest measured point (" + hl.low.toFixed(2) + "mm) - the piece cannot finish thicker than the thinnest wood the set points give.</span>");
-      return;
+      return false;
     }
     floor = finalDepth;
   }
   var levels = surfSlabLevels(hl.high, floor, depth);
   if (!levels.length) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>The six readings leave nothing to cut on this side (highest " + hl.high.toFixed(2) + "mm, target " + Math.max(floor, 0).toFixed(2) + "mm).</span>");
-    return;
+    return false;
   }
   if (hl.low < 0) {
     printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>Note: the lowest reading is below wasteboard zero - passes stop at Z0 and never cut into the wasteboard.</span>");
@@ -5250,7 +6196,7 @@ function createSlabFlattenGcode(data) {
         refMsg += " The best we can make this piece is " + trGen.best.w.toFixed(2) + "mm wide x " + trGen.best.l.toFixed(2) + "mm deep (keeping your " + trGen.best.kept + ") - accept the best size on the review, or measure again.";
       }
       printLog("<span class='fg-red'>[ Surfacing / Flattening Wizard ] </span><span class='fg-red'>" + refMsg + "</span>");
-      return;
+      return false;
     }
     var tvGen = trGen.territory;
     var tMnX = Infinity, tMxX = -Infinity, tMnY = Infinity, tMxY = -Infinity;
@@ -5309,6 +6255,12 @@ function createSlabFlattenGcode(data) {
     "\n; Passes calculated automatically: " + levels.length + " pass(es), final pass exactly on Z " + finalZ.toFixed(2) + "mm - nothing above the highest point, nothing below the target\n" +
     "; Passes are surface-trimmed: the bit cuts only where the slab stands above each pass - no sweeping over the hollow;\n" +
     "; the four corners set the territory, so a tapered slab is followed edge to edge\n" +
+    (side2 ?
+    "; Step-overs between sequential lines run at cutting depth - no lift - when the XY change is 0.5in (12.7mm) or less (SBL v3.5.10, Dennis's ruling Dec 14 2026);\n" +
+    "; a longer change between lines, and travel between stretches within a line, lift to safe height as before\n"
+    :
+    "; Surfacing (Side 1): no lift anywhere in a pass - every move between stretches, and the travel between passes, runs at cutting depth;\n" +
+    "; on a surfacing pass there is nothing to clear (SBL v3.5.10, Dennis's ruling Dec 14 2026: extend it - no lift anywhere on a surfacing pass)\n") +
     "G54; Work Coordinates\n" +
     "G21; mm-mode\n" +
     "G90; Absolute Positioning\n" +
@@ -5320,17 +6272,65 @@ function createSlabFlattenGcode(data) {
     "G0 Z" + safeZ.toFixed(3) + " ; Move to Safe Height\n" +
     "G1 F" + feed + " ; Set feedrate\n";
 
+  // SBL (v3.5.10 extension, Dec 14 2026): on a
+  // SURFACING job a non-final pass ends WITHOUT its
+  // lift -- the bit stays at that pass's depth
+  // (carryDepth) and the next pass opens with an
+  // at-depth travel plus the one step plunge down.
+  // Side 2 never carries: every dimensioning pass
+  // opens from safe height, as before.
+  var carryDepth = false;
   for (var k = 0; k < levels.length; k++) {
     var z = levels[k];
     // Surface-aware trimming (v3.1.4, Dennis: "skip the air, cut
     // only where wood is"): each line is clipped to the corner
     // quad, then trimmed to the stretches where the modelled
     // surface stands above this pass. Travel between stretches
-    // is a rapid at safe height - never a cutting sweep over
-    // the hollow. Without a surface model (unclassifiable
-    // captures) each clipped line cuts its full span, as v3.1.3.
+    // on a dimensioning (Side 2) job is a rapid at safe height
+    // - never a cutting sweep over the hollow - with the
+    // v3.5.10 sequential step-over exception; on a surfacing
+    // (Side 1) job every move between stretches runs at the
+    // pass depth (the v3.5.10 extension, handled below).
+    // Without a surface model (unclassifiable captures) each
+    // clipped line cuts its full span, as v3.1.3.
+    // SBL (v3.5.10, Dec 14 2026): NO LIFT AT A SEQUENTIAL
+    // STEP-OVER (Dennis's rulings from the live flattening
+    // test, 16:47-16:49 EST: "Z shouldn't react at every
+    // step over. It adds 4 seconds per line" -- the fix is
+    // his: stay at depth, and "Only sequential lines";
+    // "If XY need changing over .5 inch, the safe
+    // retractable rapid move"). The pass is flattened
+    // into a stretch list FIRST, so each transition can
+    // be classified before a word of G-code is written:
+    // a stretch that is the LAST of its line, followed
+    // by the FIRST stretch of the immediately next
+    // raster line, is a step-over -- when the XY change
+    // from this stretch's end to the next stretch's
+    // start measures 0.5in (12.7mm) or less in machine
+    // coordinates, it is ONE G1 at the pass depth
+    // straight to the next stretch's start (a cutting
+    // move at feed: no lift, no rapid, no plunge); past
+    // 0.5in the transition keeps the safe-height travel.
+    // Everything else is exactly as it was: the pass
+    // opens at safe height, gaps WITHIN a line still
+    // lift (never a cutting sweep over the hollow), a
+    // jump to a line that is not the next one still
+    // lifts, and the pass still ends on the lift after
+    // its final stretch. The serpentine is untouched:
+    // fwd still flips per stretch, and each stretch
+    // keeps the start its own fwd state gives it.
+    // EXTENSION (Dennis, Dec 14 2026 17:22 EST, after
+    // the test videos): "Extend it - no lift anywhere
+    // on a surfacing pass." On a SURFACING job (Side 1)
+    // the classification above no longer gates
+    // anything: every stretch-to-stretch move runs at
+    // the pass depth, and a non-final pass does not
+    // lift at its end either -- its depth carries into
+    // the next pass (carryDepth, below). Side 2 keeps
+    // the narrow rule exactly as written above.
     var stretches = 0;
     var passGcode = "";
+    var flat = [];
     var fwd = true;
     for (var j = 0; j < linePositions.length; j++) {
       var sPos = linePositions[j];
@@ -5338,22 +6338,116 @@ function createSlabFlattenGcode(data) {
       if (!span) { continue; }
       var segs = surfModel ? surfSlabLineSegments(surfModel, z, span[0], span[1], sPos, dirX, dia) : [[span[0], span[1]]];
       for (var si = 0; si < segs.length; si++) {
-        var segA = fwd ? segs[si][0] : segs[si][1];
-        var segB = fwd ? segs[si][1] : segs[si][0];
-        if (rot) {
-          var mA = rotToMach(dirX ? segA : sPos, dirX ? sPos : segA);
-          var mB = rotToMach(dirX ? segB : sPos, dirX ? sPos : segB);
+        flat.push({ line: j, s: sPos, a: fwd ? segs[si][0] : segs[si][1], b: fwd ? segs[si][1] : segs[si][0], firstOfLine: si === 0, lastOfLine: si === segs.length - 1 });
+        fwd = !fwd;
+      }
+    }
+    // A pass with no stretches drops the carried
+    // depth (with the surface model it cannot
+    // happen -- lower passes only ever gain wood --
+    // but belt and braces): the next cutting pass
+    // then opens from safe height.
+    if (!flat.length) { carryDepth = false; }
+    var atDepth = false;
+    for (var sti = 0; sti < flat.length; sti++) {
+      var st = flat[sti];
+      var segA = st.a;
+      var segB = st.b;
+      var sPos = st.s;
+      var mA = null;
+      var mB = null;
+      if (rot) {
+        mA = rotToMach(dirX ? segA : sPos, dirX ? sPos : segA);
+        mB = rotToMach(dirX ? segB : sPos, dirX ? sPos : segB);
+      }
+      if (!atDepth) {
+        if (carryDepth) {
+          // SBL (v3.5.10 extension, Dec 14 2026): the
+          // last SURFACING pass ended at its depth, on
+          // purpose -- travel at that depth to this
+          // pass's first stretch, then plunge the one
+          // step down to this pass's depth. No
+          // safe-height retract between passes: on a
+          // surfacing pass there is nothing to clear.
+          if (rot) {
+            passGcode += "G1 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " ; Travel to the next pass at depth - surfacing, no lift (v3.5.10)\n";
+            passGcode += "G1 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
+          } else {
+            passGcode += "G1 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " ; Travel to the next pass at depth - surfacing, no lift (v3.5.10)\n";
+            passGcode += "G1 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
+          }
+          carryDepth = false;
+        } else if (rot) {
           passGcode += "G0 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " Z" + safeZ.toFixed(3) + " ; Move to start of stretch\n";
           passGcode += "G1 X" + mA[0].toFixed(3) + " Y" + mA[1].toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
-          passGcode += "G1 X" + mB[0].toFixed(3) + " Y" + mB[1].toFixed(3) + "\n";
         } else {
           passGcode += "G0 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + safeZ.toFixed(3) + " ; Move to start of stretch\n";
           passGcode += "G1 " + prim + segA.toFixed(3) + " " + sec + sPos.toFixed(3) + " Z" + z.toFixed(3) + " ; Plunge\n";
-          passGcode += "G1 " + prim + segB.toFixed(3) + "\n";
         }
+      }
+      if (rot) {
+        passGcode += "G1 X" + mB[0].toFixed(3) + " Y" + mB[1].toFixed(3) + "\n";
+      } else {
+        passGcode += "G1 " + prim + segB.toFixed(3) + "\n";
+      }
+      stretches++;
+      // The transition to the next stretch. Side 2
+      // (dimensioning) keeps the v3.5.10 rule: a
+      // sequential step-over of 0.5in (12.7mm) or less
+      // in machine coordinates runs at depth in one
+      // G1; anything else keeps the safe-height lift.
+      // A SURFACING pass (Side 1) follows the extension
+      // (Dennis, Dec 14 2026 17:22 EST: "Extend it - no
+      // lift anywhere on a surfacing pass"): EVERY
+      // stretch-to-stretch move runs at the pass depth,
+      // whatever its kind or length, and the end of a
+      // non-final pass lifts not at all -- the depth
+      // carries into the next pass (carryDepth), whose
+      // first stretch travels at it and plunges the one
+      // step down. Only the final surfacing pass ends
+      // on the lift clear, exactly as every pass did
+      // before.
+      var nx = (sti + 1 < flat.length) ? flat[sti + 1] : null;
+      var stepOver = false;
+      var nMx = 0;
+      var nMy = 0;
+      if (nx && rot) {
+        var nR0 = rotToMach(dirX ? nx.a : nx.s, dirX ? nx.s : nx.a);
+        nMx = nR0[0]; nMy = nR0[1];
+      }
+      if (nx && st.lastOfLine && nx.firstOfLine && nx.line === st.line + 1) {
+        var eMx;
+        var eMy;
+        if (rot) {
+          var eR = rotToMach(dirX ? segB : sPos, dirX ? sPos : segB);
+          eMx = eR[0]; eMy = eR[1];
+        } else if (dirX) {
+          eMx = segB; eMy = sPos; nMx = nx.a; nMy = nx.s;
+        } else {
+          eMx = sPos; eMy = segB; nMx = nx.s; nMy = nx.a;
+        }
+        stepOver = Math.sqrt((nMx - eMx) * (nMx - eMx) + (nMy - eMy) * (nMy - eMy)) <= 12.7;
+      }
+      if (nx && !side2) {
+        if (rot) {
+          passGcode += "G1 X" + nMx.toFixed(3) + " Y" + nMy.toFixed(3) + " ; Travel to the next stretch at depth - surfacing pass, no lift (v3.5.10)\n";
+        } else {
+          passGcode += "G1 " + prim + nx.a.toFixed(3) + " " + sec + nx.s.toFixed(3) + " ; Travel to the next stretch at depth - surfacing pass, no lift (v3.5.10)\n";
+        }
+        atDepth = true;
+      } else if (stepOver) {
+        if (rot) {
+          passGcode += "G1 X" + nMx.toFixed(3) + " Y" + nMy.toFixed(3) + " ; Step over to the next line at depth - sequential lines, no lift (v3.5.10)\n";
+        } else {
+          passGcode += "G1 " + prim + nx.a.toFixed(3) + " " + sec + nx.s.toFixed(3) + " ; Step over to the next line at depth - sequential lines, no lift (v3.5.10)\n";
+        }
+        atDepth = true;
+      } else if (!nx && !side2 && k < levels.length - 1) {
+        carryDepth = true;
+        atDepth = false;
+      } else {
         passGcode += "G0 Z" + safeZ.toFixed(3) + " ; Stretch complete, lifting to safe height\n";
-        stretches++;
-        fwd = !fwd;
+        atDepth = false;
       }
     }
     gcode += "\n; Pass " + (k + 1) + " of " + levels.length + " - Z " + z.toFixed(3) + (surfModel ? " (surface-trimmed: " + stretches + " cutting stretch" + (stretches == 1 ? "" : "es") + ", no sweeping over the hollow)" : "") + "\n";
@@ -5415,6 +6509,7 @@ function createSlabFlattenGcode(data) {
       });
     }
   }
+  return true;
 }
 
 // --- SBL (v3.4.0, Dec 13 2026): THE TOOL SHEET'S PIECE + DXF BEGIN ---

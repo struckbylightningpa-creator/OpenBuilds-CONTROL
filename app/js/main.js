@@ -15,7 +15,7 @@ document.addEventListener("contextmenu", function(e) {
 // stock driver version (" v1.0.390 / connected to COM5"), wiping the
 // rebrand from the static HTML at runtime. The label is now a constant
 // that leads every composed title.
-var SBL_BUILD_LABEL = "SBL Mission Control v3.5.9";
+var SBL_BUILD_LABEL = "SBL Mission Control v3.6.0";
 
 // --- Loaded-file line count (main-v9, Dec 9 2026) BEGIN --------------
 // Pure line counter for the loaded-file "Lines:" readout, which is now
@@ -552,6 +552,18 @@ $(document).ready(function() {
 });
 
 function runJobFile() {
+  // SBL (v3.6.0 amend 14): a run with the backend down
+  // posted into the void and still printed "sent to
+  // backend" (audit A-BUG-3). Refuse out loud and send
+  // nothing -- the gate stands BEFORE the viewer
+  // suspends, so a refused run changes nothing on
+  // screen either. Every caller (Run button, the
+  // wizard's generated run, Projects, the Queue) is
+  // covered by this one gate.
+  if (typeof sblSocketUp === 'function' && !sblSocketUp()) {
+    printLog("<span class=\"fg-red\">[ GCODE Parser ]</span><span class='fg-red'> Not connected - the job was NOT sent. Connect first, then run the job.</span>");
+    return;
+  }
   // SBL v3.0 (design section 6.1): streaming suspends 3D rendering
   // until the job ends (websocket.js restores it on jobComplete).
   // This also covers the surfacing wizard's generated run, which
@@ -1188,11 +1200,19 @@ function sblStartJumpFire() {
   }
   sblStartJumpState = 'fired';
   try {
-    if (typeof populateSurfaceToolForm !== 'function') {
+    if (typeof surfOpenFlattener !== 'function' && typeof populateSurfaceToolForm !== 'function') {
       sblStartJumpLog('The flattening wizard is not available this run -- staying on the main screen.');
       return;
     }
-    populateSurfaceToolForm();
+    // SBL (v3.6.0 amend 6): the jump opens the
+    // SURFACING entry through its own opener, so
+    // the mode is set by the entry, not inherited
+    // -- the same route the ribbon button takes.
+    if (typeof surfOpenFlattener === 'function') {
+      surfOpenFlattener();
+    } else {
+      populateSurfaceToolForm();
+    }
   } catch (sblJumpFireErr) {
     // The wizard could not open: stay on the main screen.
     sblStartJumpLog('The flattening wizard could not be opened -- staying on the main screen.');
@@ -1361,8 +1381,16 @@ function sblDragOnDown(e) {
   // so a drag changes its place and NOTHING else. The
   // minimize save/restore already carries the inline width,
   // so a later minimize/restore round-trips the pinned size.
-  dlg.style.width = (sblDrag.w || rect.width || 0) + 'px';
-  dlg.style.height = (sblDrag.h || rect.height || 0) + 'px';
+  // SBL (v3.6.0 amend 4, Dec 15 2026): the pin is written
+  // from the FRACTIONAL rect, not the integer offset
+  // size -- offsetWidth rounds, so the first drag used
+  // to keep or lose up to half a pixel (789.89 in the
+  // rig became 790). The pinned size is now the true
+  // rendered size, so a drag leaves the size exactly
+  // what it was. (sblDrag.w/h above still carry the
+  // integer sizes -- the clamp only ever needed those.)
+  dlg.style.width = (rect.width || sblDrag.w || 0) + 'px';
+  dlg.style.height = (rect.height || sblDrag.h || 0) + 'px';
   if (!onMinBtn && typeof e.preventDefault === 'function') {
     e.preventDefault();
   }
@@ -1620,7 +1648,7 @@ function sblLibHardnessFactor(lib, wood) {
 function sblLibChipLoad(lib, bit, wood) {
   return bit.chipRef * sblLibHardnessFactor(lib, wood);
 }
-function sblLibAdvice(profile, lib, bitId, woodId) {
+function sblLibAdvice(profile, lib, bitId, woodId, flutesOverride) {
   if (!profile || !lib) { return null; }
   var bit = sblById(lib.bits, bitId);
   var wood = sblById(lib.woods, woodId);
@@ -1634,18 +1662,26 @@ function sblLibAdvice(profile, lib, bitId, woodId) {
     rpm = Math.max(router.rpmMin || 0, Math.min(router.rpmMax || bit.rpmTarget, bit.rpmTarget));
   }
   var chip = sblLibChipLoad(lib, bit, wood);
+  // SBL (v3.6.0): FLUTES AT SELECTION -- the flute count
+  // picked at selection time (O-flute counts as 1; the
+  // pick caps at 4) drives the feed math in place of the
+  // bit's library count when one is handed in: feed =
+  // RPM x chip load x flutes, so the same bit at 3
+  // flutes feeds half again as fast as at 2 (Dennis's
+  // 120 in/min vs the 80 the 2-flute default gave him).
+  var flutesEff = (typeof flutesOverride === "number" && isFinite(flutesOverride) && flutesOverride >= 1) ? Math.min(4, Math.floor(flutesOverride)) : (bit.flutes || 1);
   var cap = (lib.driveCaps && lib.driveCaps[profile.drive]) || 0;
   var pf = lib.passes || { roughing: { chipFactor: 1, depthDiaFactor: 0.5 }, finishing: { chipFactor: 0.6, stepoverPct: 10 } };
   var depthFactor = (lib.driveDepth && lib.driveDepth[profile.drive]) || 1;
   var depthMm = (bit.diaMm || 0) * (pf.roughing.depthDiaFactor || 0.5) * sblLibHardnessFactor(lib, wood) * depthFactor;
   var depthIn = depthMm / 25.4;
   function passFeed(factor) {
-    var f = Math.round((rpm * chip * factor * (bit.flutes || 1)) / 5) * 5;
+    var f = Math.round((rpm * chip * factor * flutesEff) / 5) * 5;
     if (cap > 0 && f > cap) { f = cap; }
     if (f < 5) { f = 5; }
     return f;
   }
-  var roughRaw = Math.round((rpm * chip * (pf.roughing.chipFactor || 1) * (bit.flutes || 1)) / 5) * 5;
+  var roughRaw = Math.round((rpm * chip * (pf.roughing.chipFactor || 1) * flutesEff) / 5) * 5;
   var capped = cap > 0 && roughRaw > cap;
   var feed = passFeed(pf.roughing.chipFactor || 1);
   var finFeed = passFeed(pf.finishing.chipFactor || 0.6);
@@ -1660,7 +1696,7 @@ function sblLibAdvice(profile, lib, bitId, woodId) {
   var sheet =
     "TOOL SETUP - take this into your CAM program (Aspire / VCarve / Carveco)\n" +
     "Machine: " + driveWord + ", " + router.name + "\n" +
-    "Bit: " + bit.name + " (" + (bit.diaMm || 0) + " mm, " + (bit.flutes || 1) + " flutes)\n" +
+    "Bit: " + bit.name + " (" + (bit.diaMm || 0) + " mm, " + flutesEff + " flutes)\n" +
     "Wood: " + wood.name + "\n\n" +
     "3D ROUGHING PASS\n" +
     "  Speed: " + speedLine + "\n" +
@@ -1672,7 +1708,7 @@ function sblLibAdvice(profile, lib, bitId, woodId) {
     "  Stepover: " + (pf.finishing.stepoverPct || 10) + "% of bit diameter\n\n" +
     "Enter these when you generate the roughing and finishing toolpaths in your CAM program.";
   return {
-    rpm: rpm, dial: dial, feedIpm: feed, chipLoad: chip, capped: capped, text: head + tail,
+    rpm: rpm, dial: dial, feedIpm: feed, chipLoad: chip, capped: capped, flutes: flutesEff, text: head + tail,
     passes: {
       roughing: { feedIpm: feed, depthMm: depthMm, depthIn: depthIn },
       finishing: { feedIpm: finFeed, stepoverPct: pf.finishing.stepoverPct || 10 }
@@ -1799,13 +1835,14 @@ function sblToolSetupOpen() {
     "<p>Set up your tool here - bit, wood, and YOUR machine - and the program writes the tool sheet: the numbers you carry into your CAM program (Aspire, VCarve, Carveco) when you generate the 3D roughing and 3D finishing passes. The feed follows the bit, the wood, and the speed your machine will actually run.</p>" +
     (prof ? "" : "<p class='fg-amber'>No machine profile yet - set one under This Is My Machine so the sheet speaks to your machine.</p>") +
     "<div class='row mb-2'><label class='cell-sm-6'>Bit</label><div class='cell-sm-6'><select id='sblLibBitSel' onchange='sblLibraryRefresh()'>" + sblOptionsHtml(lib.bits, bitSel, function(b) { return b.name; }) + "</select></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Flutes</label><div class='cell-sm-6'><select id='sblLibFlutesSel' onchange='sblLibraryRefresh()'><option value='O'>O-flute</option><option value='1'>1 flute</option><option value='2'>2 flutes</option><option value='3'>3 flutes</option><option value='4'>4 flutes</option></select> <small>The count for THIS pick - the sheet below recomputes the moment it changes (feed = speed x chip load x flutes). O-flute is the letter O: a single cutting edge, and it counts as 1.</small></div></div>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Wood</label><div class='cell-sm-6'><select id='sblLibWoodSel' onchange='sblLibraryRefresh()'>" + sblOptionsHtml(lib.woods, woodSel, function(w) { return w.name; }) + "</select></div></div>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Drive</label><div class='cell-sm-6'><select id='sblLibDriveSel' onchange='sblLibraryRefresh()'>" + sblOptionsHtml(drives, drive, function(d) { return d.name; }) + "</select></div></div>" +
     "<textarea id='sblLibSheet' readonly rows='15' style='width:100%; font-family:monospace; margin:8px 0;'></textarea>" +
     "<fieldset style='border:1px solid #555; padding:8px; margin-bottom:8px;'><legend>The setup data underneath - your numbers, make them your own</legend>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Chip load (in per tooth)</label><div class='cell-sm-6'><input type='number' step='any' id='sblLibChipIn'></div></div>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Speed the bit wants (RPM)</label><div class='cell-sm-6'><input type='number' step='any' id='sblLibRpmTargetIn'></div></div>" +
-    "<div class='row mb-2'><label class='cell-sm-6'>Flutes</label><div class='cell-sm-6'><input type='number' step='1' id='sblLibFlutesIn'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Flutes (the bit's own count)</label><div class='cell-sm-6'><select id='sblLibFlutesIn'><option value='O'>O-flute</option><option value='1'>1 flute</option><option value='2'>2 flutes</option><option value='3'>3 flutes</option><option value='4'>4 flutes</option></select></div></div>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Diameter (mm)</label><div class='cell-sm-6'><input type='number' step='any' id='sblLibDiaIn'></div></div>" +
     "</fieldset>" +
     "<div class='row mb-2'><label class='cell-sm-6'>Feed limit for the drive above (in/min)</label><div class='cell-sm-6'><input type='number' step='any' id='sblLibCapIn'></div></div>" +
@@ -1817,6 +1854,13 @@ function sblToolSetupOpen() {
   Metro.dialog.create({ title: "<i class='fas fa-wrench'></i> Tool Setup", content: html, toTop: true, width: 600, clsDialog: "dark" });
   sblLibraryRefresh();
 }
+var sblLibLastBitId = "";
+function sblFlutesPickValue(bit) { return bit ? (bit.fluteO ? "O" : String(bit.flutes || 2)) : "2"; }
+function sblFlutesPickCount(v) {
+  if (v == "O") { return 1; }
+  var n = parseInt(v, 10);
+  return (isFinite(n) && n >= 1 && n <= 4) ? n : null;
+}
 function sblLibraryRefresh() {
   var lib = sblLibLoad();
   var bit = sblById(lib.bits, sblFieldStr("sblLibBitSel"));
@@ -1825,15 +1869,22 @@ function sblLibraryRefresh() {
   if (bit) {
     sblSetField("sblLibChipIn", bit.chipRef);
     sblSetField("sblLibRpmTargetIn", bit.rpmTarget);
-    sblSetField("sblLibFlutesIn", bit.flutes);
+    sblSetField("sblLibFlutesIn", sblFlutesPickValue(bit));
     sblSetField("sblLibDiaIn", bit.diaMm);
+    // A different bit resets the at-selection pick to
+    // the new bit's own count; the same bit keeps the
+    // count the user picked for this run.
+    if (bit.id !== sblLibLastBitId) {
+      sblLibLastBitId = bit.id;
+      sblSetField("sblLibFlutesSel", sblFlutesPickValue(bit));
+    }
   }
   sblSetupPickSave({ bitId: bit ? bit.id : "", woodId: wood ? wood.id : "", drive: drive });
   if (lib.driveCaps && lib.driveCaps[drive]) { sblSetField("sblLibCapIn", lib.driveCaps[drive]); }
   var prof = sblMachineLoad();
   if (!prof) { sblSetField("sblLibSheet", "Set up This Is My Machine first - then the tool sheet for your machine shows here."); return; }
   var p2 = { travelX: prof.travelX, travelY: prof.travelY, travelZ: prof.travelZ, cutter: prof.cutter, drive: drive };
-  var adv = sblLibAdvice(p2, lib, bit ? bit.id : "", wood ? wood.id : "");
+  var adv = sblLibAdvice(p2, lib, bit ? bit.id : "", wood ? wood.id : "", sblFlutesPickCount(sblFieldStr("sblLibFlutesSel")));
   sblSetField("sblLibSheet", adv ? adv.sheet : "No sheet for that pick yet.");
 }
 function sblLibrarySave() {
@@ -1844,8 +1895,9 @@ function sblLibrarySave() {
     if (chip > 0) { bit.chipRef = chip; }
     var rt = parseFloat(sblFieldStr("sblLibRpmTargetIn"));
     if (rt > 0) { bit.rpmTarget = rt; }
-    var fl = parseInt(sblFieldStr("sblLibFlutesIn"), 10);
-    if (fl > 0) { bit.flutes = fl; }
+    var flRaw = sblFieldStr("sblLibFlutesIn");
+    if (flRaw == "O") { bit.flutes = 1; bit.fluteO = true; }
+    else { var fl = parseInt(flRaw, 10); if (fl >= 1 && fl <= 4) { bit.flutes = fl; bit.fluteO = false; } }
     var dia = parseFloat(sblFieldStr("sblLibDiaIn"));
     if (dia > 0) { bit.diaMm = dia; }
   }
@@ -1899,6 +1951,318 @@ function sblLibraryRequestWood() {
   sblSetHtml("sblLibMsg", "");
 }
 // --- SBL Machine profile + bit & wood library (main-v39, v3.3.0, Dec 13 2026) END -----
+// --- SBL Shop Overhead (main-v53, v3.6.0, Dec 15 2026) BEGIN ---
+// SHOP OVERHEAD COSTING, in the program (Dennis's Dec 14
+// 2026 ruling; the figures are his own meter readings,
+// ~/workspace/overhead-program/loads.md): electricity at
+// $0.20/kWh; the CNC stack while carving is the laptop
+// (420 W) + the DeWalt DWP611 router (840 W) + the
+// X-Controller (399.6 W) + the dust collector (960 W) =
+// 2,619.6 W ($0.52/h); the standing overhead is lights
+// (288 W) + TV (45 W) + the AT&T gateway (12 W) = 345 W
+// (~$0.07/h) plus internet at $30.25/mo ($1.01/day); the
+// pellet stove draws ~150 W and burns a $7.50 40 lb bag
+// in ~8 stove-hours (~$0.94/stove-hour) when it runs.
+// The rate table is editable in Settings (Wizards &
+// Tools -> Shop Overhead) and lives on the SERVER too
+// (it is the server's copy that prices each finished
+// job into its job record); this frontend mirror seeds
+// from the same figures and syncs both ways over the
+// socket ('sblOverheadGet' / 'sblOverheadSet' /
+// 'sblOverhead'). The cost math below is the twin of
+// the server's sblOverheadCostFor -- the harness proves
+// the two agree to the cent.
+var SBL_OVERHEAD_KEY = "sblOverheadRates";
+function sblOverheadSeed() {
+  return {
+    ratePerKwh: 0.20,
+    stackW: { laptop: 420, router: 840, controller: 399.6, dust: 960 },
+    standingW: { lights: 288, tv: 45, gateway: 12 },
+    internetMonthly: 30.25,
+    stoveW: 150, stoveBagUsd: 7.50, stoveBagHours: 8, stoveOn: false
+  };
+}
+function sblOverheadLoad() {
+  var r = sblStoreLoad(SBL_OVERHEAD_KEY);
+  if (!r || typeof r.ratePerKwh != "number" || !r.stackW || !r.standingW) { return sblOverheadSeed(); }
+  return r;
+}
+function sblOverheadSave(r) { return sblStoreSave(SBL_OVERHEAD_KEY, r); }
+function sblOverheadStackW(r) { return (r.stackW.laptop || 0) + (r.stackW.router || 0) + (r.stackW.controller || 0) + (r.stackW.dust || 0); }
+function sblOverheadStandingW(r) { return (r.standingW.lights || 0) + (r.standingW.tv || 0) + (r.standingW.gateway || 0); }
+function sblOverheadCost(ms, r) {
+  // The electric cost of a run: its hours at the carving
+  // stack's rate, plus the standing overhead's share for
+  // those same hours, plus the internet's per-day share;
+  // the stove adds its draw and its fuel when it is on.
+  if (!(ms > 0)) { return { usd: 0, kwh: 0 }; }
+  r = r || sblOverheadLoad();
+  var hours = ms / 3600000;
+  var kwh = ((sblOverheadStackW(r) + sblOverheadStandingW(r)) / 1000) * hours;
+  var usd = kwh * r.ratePerKwh + (hours / 24) * (r.internetMonthly / 30);
+  if (r.stoveOn) {
+    usd += hours * (r.stoveW / 1000) * r.ratePerKwh + hours * (r.stoveBagUsd / r.stoveBagHours);
+  }
+  return { usd: Math.round(usd * 100) / 100, kwh: Math.round(kwh * 1000) / 1000 };
+}
+function sblOverheadReceive(r) {
+  // The server's table arrived (websocket.js forwards
+  // the 'sblOverhead' broadcast here): it is the copy
+  // that prices jobs, so the mirror follows it, and an
+  // open settings dialog re-fills from it.
+  if (r && typeof r.ratePerKwh == "number" && r.stackW && r.standingW) {
+    sblOverheadSave(r);
+    sblOverheadFill();
+  }
+}
+function sblOverheadFill() {
+  var r = sblOverheadLoad();
+  if (!document.getElementById("sblOhRate")) { return; }
+  sblSetField("sblOhRate", r.ratePerKwh);
+  sblSetField("sblOhLaptop", r.stackW.laptop);
+  sblSetField("sblOhRouter", r.stackW.router);
+  sblSetField("sblOhController", r.stackW.controller);
+  sblSetField("sblOhDust", r.stackW.dust);
+  sblSetField("sblOhLights", r.standingW.lights);
+  sblSetField("sblOhTv", r.standingW.tv);
+  sblSetField("sblOhGateway", r.standingW.gateway);
+  sblSetField("sblOhInternet", r.internetMonthly);
+  sblSetField("sblOhStoveW", r.stoveW);
+  sblSetField("sblOhBagUsd", r.stoveBagUsd);
+  sblSetField("sblOhBagHours", r.stoveBagHours);
+  var stoveEl = document.getElementById("sblOhStoveOn");
+  if (stoveEl) { stoveEl.checked = !!r.stoveOn; }
+  var stackEl = document.getElementById("sblOhStackLine");
+  if (stackEl) {
+    var perHour = ((sblOverheadStackW(r) + sblOverheadStandingW(r)) / 1000) * r.ratePerKwh + (r.internetMonthly / 30) / 24;
+    stackEl.innerHTML = "Carving stack: <b>" + sblOverheadStackW(r).toLocaleString() + " W</b> &middot; standing: <b>" + sblOverheadStandingW(r) + " W</b> &middot; all-in while carving: <b>$" + perHour.toFixed(2) + "/h</b> at these rates.";
+  }
+}
+function sblOverheadOpen() {
+  var html =
+    "<p>What the shop costs while it carves - the rates the program prices every finished job with. Seeded from your own meter readings; make them your own and Save, and the server prices jobs at your numbers from then on.</p>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Electricity ($ per kWh)</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhRate'></div></div>" +
+    "<fieldset style='border:1px solid #555; padding:8px; margin-bottom:8px;'><legend>The CNC stack while carving (watts)</legend>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Laptop</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhLaptop'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Router (DeWalt DWP611)</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhRouter'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>X-Controller</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhController'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Dust collector</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhDust'></div></div></fieldset>" +
+    "<fieldset style='border:1px solid #555; padding:8px; margin-bottom:8px;'><legend>Standing overhead (watts)</legend>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Lights</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhLights'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>TV</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhTv'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>AT&amp;T gateway</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhGateway'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Internet ($ per month)</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhInternet'></div></div></fieldset>" +
+    "<fieldset style='border:1px solid #555; padding:8px; margin-bottom:8px;'><legend>Pellet stove</legend>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Draw (watts)</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhStoveW'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Bag price ($ per 40 lb bag)</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhBagUsd'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Hours per bag</label><div class='cell-sm-6'><input type='number' step='any' id='sblOhBagHours'></div></div>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>The stove is running</label><div class='cell-sm-6'><input type='checkbox' id='sblOhStoveOn'> (its draw and fuel join the job cost while it is on)</div></div></fieldset>" +
+    "<p id='sblOhStackLine'></p>" +
+    "<p id='sblOhMsg' class='fg-red'></p>" +
+    "<p><button class='button success' onclick='sblOverheadSaveFromDialog()'>Save the rates</button> <button class='button js-dialog-close'>Close</button></p>";
+  Metro.dialog.create({ title: "<i class='fas fa-bolt'></i> Shop Overhead", content: html, toTop: true, width: 620, clsDialog: "dark" });
+  sblOverheadFill();
+  try { if (typeof socket != "undefined" && socket && socket.emit) { socket.emit('sblOverheadGet'); } } catch (eOhGet) {}
+}
+function sblOverheadSaveFromDialog() {
+  function num(id, fallback) { var v = parseFloat(sblFieldStr(id)); return isFinite(v) && v >= 0 ? v : fallback; }
+  var old = sblOverheadLoad();
+  var r = {
+    ratePerKwh: num("sblOhRate", old.ratePerKwh),
+    stackW: { laptop: num("sblOhLaptop", old.stackW.laptop), router: num("sblOhRouter", old.stackW.router), controller: num("sblOhController", old.stackW.controller), dust: num("sblOhDust", old.stackW.dust) },
+    standingW: { lights: num("sblOhLights", old.standingW.lights), tv: num("sblOhTv", old.standingW.tv), gateway: num("sblOhGateway", old.standingW.gateway) },
+    internetMonthly: num("sblOhInternet", old.internetMonthly),
+    stoveW: num("sblOhStoveW", old.stoveW), stoveBagUsd: num("sblOhBagUsd", old.stoveBagUsd), stoveBagHours: num("sblOhBagHours", old.stoveBagHours) || old.stoveBagHours,
+    stoveOn: !!(document.getElementById("sblOhStoveOn") && document.getElementById("sblOhStoveOn").checked)
+  };
+  if (!sblOverheadSave(r)) { sblSetHtml("sblOhMsg", "The rates could not be saved - storage refused the write."); return; }
+  try { if (typeof socket != "undefined" && socket && socket.emit) { socket.emit('sblOverheadSet', r); } } catch (eOhSet) {}
+  sblSetHtml("sblOhMsg", "");
+  sblOverheadFill();
+}
+function sblOnJobComplete(data) {
+  // SBL (v3.6.0): the frontend's one landing for a job's
+  // end (websocket.js calls it on every jobComplete that
+  // is not an alarm interruption): the finished job's
+  // electric cost -- computed by the server from the
+  // Shop Overhead rates and carried on the completion
+  // itself -- goes on the log with the job, and the
+  // Auto-Run Queue hears that the job ended.
+  try {
+    if (data && !data.failed && data.electricCost && typeof data.electricCost.usd == "number" && typeof printLog == "function") {
+      printLog("<span class='fg-darkGreen'>[ SHOP OVERHEAD ]</span><span class='fg-darkGray'> This job's electric cost: </span><b>$" + data.electricCost.usd.toFixed(2) + "</b><span class='fg-darkGray'> (" + data.electricCost.kwh + " kWh at the shop's rates)</span>");
+    }
+  } catch (eCost) {}
+  try { if (typeof sblQueueOnJobComplete == "function") { sblQueueOnJobComplete(data); } } catch (eQ) {}
+  try { if (typeof sblBrushRequest == "function") { sblBrushRequest(true); } } catch (eBrushDone) {}
+}
+// --- SBL Shop Overhead (main-v53, v3.6.0, Dec 15 2026) END -----
+// --- SBL Brush Maintenance (main-v53, v3.6.0, Dec 15 2026) BEGIN ---
+// BRUSH MAINTENANCE (Dennis, Dec 15 2026 ~18:40-18:45
+// EST): Operations logs the router's carbon brush
+// changes, and the program watches the carve hours
+// since the last one. The state lives on the SERVER
+// (sbl-brush.json beside the banks -- it is the server
+// that sums the hours, from the job log); this mirror
+// keeps the last answer for the dialog's first paint
+// and syncs both ways over the socket ('sblBrushGet'
+// / 'sblBrushLogChange' / 'sblBrushSetLimit', answered
+// and broadcast as 'sblBrush' -- websocket.js forwards
+// it here). The limit starts at 100 hours (DeWalt's
+// DWP611 book: check the brushes at about 100 hours of
+// use). Past it, the warning speaks in Dennis's own
+// words, at program start and at job completion -- and
+// it does not nag: once shown for a last-change +
+// limit state it stays quiet until a change is logged,
+// the limit moves, or 10 more carve hours pass. His
+// purpose, in his words: "Keeps operators on their A
+// game. No more stopped router in middle of carving."
+var SBL_BRUSH_KEY = "sblBrushMirror";
+var SBL_BRUSH_WARN_KEY = "sblBrushWarned";
+var sblBrushStatusCache = null;
+function sblBrushSeedStatus() {
+  return { limitHours: 100, changes: [], lastChangeAt: null, hasBaseline: false, carveMsSince: 0, carveHoursSince: 0, overLimit: false };
+}
+function sblBrushMirrorSave(st) {
+  sblStoreSave(SBL_BRUSH_KEY, {
+    limitHours: st.limitHours, changes: st.changes, lastChangeAt: st.lastChangeAt,
+    hasBaseline: st.hasBaseline, carveMsSince: st.carveMsSince,
+    carveHoursSince: st.carveHoursSince, overLimit: st.overLimit
+  });
+}
+function sblBrushStatus() {
+  if (sblBrushStatusCache) { return sblBrushStatusCache; }
+  var m = sblStoreLoad(SBL_BRUSH_KEY);
+  if (m && typeof m.limitHours == "number" && typeof m.carveHoursSince == "number" && Array.isArray(m.changes)) {
+    sblBrushStatusCache = m;
+    return m;
+  }
+  return sblBrushSeedStatus();
+}
+function sblBrushEmit(ev, arg) {
+  try { if (typeof socket != "undefined" && socket && socket.emit) { socket.emit(ev, arg); } } catch (eBrushEmit) {}
+}
+function sblBrushRequest(check) { sblBrushEmit('sblBrushGet', { check: !!check }); }
+function sblBrushHoursText(h) { return (Math.round(h * 10) / 10).toString(); }
+function sblBrushDateText(iso) {
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) { return String(iso || ""); }
+  return d.toLocaleDateString() + ", " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function sblBrushWarnText(st) {
+  // Dennis's sentence, in his form. With no change on
+  // record the sentence says that instead -- the hours
+  // then count from the start of the job log.
+  var h = sblBrushHoursText(st.carveHoursSince);
+  if (st.hasBaseline) {
+    return "Check your brushes \u2014 it's been " + h + " hours since the last change and you may need to change them.";
+  }
+  return "Check your brushes \u2014 the job log already holds " + h + " hours of carving and no brush change has been recorded yet. If the brushes are old, change them and log the change.";
+}
+function sblBrushReceive(st) {
+  // The server's brush state arrived (websocket.js
+  // forwards the 'sblBrush' answer here): mirror it,
+  // refill an open Brush dialog from it, and -- only
+  // when this answer was asked for as a check (program
+  // start, job completion) -- run the warning.
+  if (!st || typeof st.limitHours != "number" || typeof st.carveHoursSince != "number" || !Array.isArray(st.changes)) { return; }
+  sblBrushStatusCache = st;
+  sblBrushMirrorSave(st);
+  sblBrushFill();
+  if (st.check && st.overLimit) { sblBrushMaybeWarn(st); }
+}
+function sblBrushWarnKey(st) { return (st.lastChangeAt || "none") + "|" + st.limitHours; }
+function sblBrushMarkWarned(st) {
+  sblStoreSave(SBL_BRUSH_WARN_KEY, { key: sblBrushWarnKey(st), hours: st.carveHoursSince });
+}
+function sblBrushMaybeWarn(st) {
+  // The anti-nag rule, in one place: the warning shows
+  // once for a given last-change + limit state, and
+  // speaks again only when a change is logged, the
+  // limit moves, or 10 more carve hours have passed
+  // since it last showed. An operator looking at the
+  // Brush dialog itself is looking at the numbers, so
+  // that counts as seeing the state -- no box stacks
+  // on top of the dialog.
+  if (document.getElementById("sblBrushLimit")) { sblBrushMarkWarned(st); return; }
+  var w = sblStoreLoad(SBL_BRUSH_WARN_KEY);
+  if (w && w.key === sblBrushWarnKey(st) && typeof w.hours == "number" && st.carveHoursSince < w.hours + 10) { return; }
+  sblBrushMarkWarned(st);
+  Metro.dialog.create({
+    title: "<i class='fas fa-exclamation-triangle'></i> Check your brushes",
+    content: "<p style='font-size: 1.1em;'>" + sblBrushWarnText(st) + "</p>" +
+      "<p>The warning limit is <b>" + sblBrushHoursText(st.limitHours) + " hours</b>. Less than 1/8 inch of carbon left before the copper reaches the end of the brush slot means roughly 3 hours of life left - that is change-now territory.</p>" +
+      "<p>If you change them now, log the change and the hours count starts over.</p>",
+    toTop: true, width: 560, clsDialog: "dark",
+    actions: [
+      { caption: "I changed them - log it", cls: "js-dialog-close", onclick: function() { sblBrushLogChange(); } },
+      { caption: "Close", cls: "js-dialog-close", onclick: function() {} }
+    ]
+  });
+}
+function sblBrushFill() {
+  var st = sblBrushStatus();
+  var statusEl = document.getElementById("sblBrushStatus");
+  if (!statusEl) { return; }
+  var hours = "<b>" + sblBrushHoursText(st.carveHoursSince) + " hours</b> carved since the last change";
+  var line;
+  if (st.hasBaseline) {
+    line = "Last brush change: <b>" + sblBrushDateText(st.lastChangeAt) + "</b><br>" + hours + " (limit: " + sblBrushHoursText(st.limitHours) + " hours).";
+  } else {
+    line = "<b>No brush change recorded yet</b> - the hours are counted from the start of the job log.<br>" + hours + " (limit: " + sblBrushHoursText(st.limitHours) + " hours).";
+  }
+  if (st.overLimit) {
+    line += "<br><span class='fg-red'><b>Past the limit.</b> " + sblBrushWarnText(st) + "</span>";
+  }
+  statusEl.innerHTML = line;
+  sblSetField("sblBrushLimit", st.limitHours);
+  var listEl = document.getElementById("sblBrushList");
+  if (listEl) {
+    if (!st.changes.length) {
+      listEl.innerHTML = "<i>No brush changes recorded yet.</i>";
+    } else {
+      var rows = "";
+      for (var i = st.changes.length - 1; i >= 0; i--) {
+        rows += "<div>Brush change - " + sblBrushDateText(st.changes[i].at) + "</div>";
+      }
+      listEl.innerHTML = rows;
+    }
+  }
+  var todayEl = document.getElementById("sblBrushToday");
+  if (todayEl) { todayEl.innerHTML = "The change is stamped with today's date: <b>" + sblBrushDateText(new Date().toISOString()) + "</b>."; }
+}
+function sblBrushOpen() {
+  var html =
+    "<p>Brush Maintenance keeps the router's carbon brushes on a clock: log each change, and the program counts the carve hours since it, and warns you before worn brushes can stop a carve cold.</p>" +
+    "<p id='sblBrushStatus'></p>" +
+    "<fieldset style='border:1px solid #555; padding:8px; margin-bottom:8px;'><legend>The brush change log</legend>" +
+    "<div id='sblBrushList' style='max-height:120px; overflow-y:auto; margin-bottom:8px;'></div>" +
+    "<p id='sblBrushToday'></p>" +
+    "<p><button class='button success' onclick='sblBrushLogChange()'>Log brush change</button></p></fieldset>" +
+    "<div class='row mb-2'><label class='cell-sm-6'>Warn me at (carve hours since a change)</label><div class='cell-sm-6'><input type='number' step='any' id='sblBrushLimit'></div></div>" +
+    "<p><button class='button' onclick='sblBrushSaveLimit()'>Save the limit</button></p>" +
+    "<p>DeWalt's own book for the DWP611 says to check the brushes at about 100 hours of use, so the limit starts at 100. And looking good and being good are two different animals: the real check is the carbon left. Less than 1/8 inch of carbon before the copper reaches the end of the brush slot means roughly 3 hours of life left - change-now territory, not check-soon.</p>" +
+    "<p id='sblBrushMsg' class='fg-red'></p>" +
+    "<p><button class='button js-dialog-close'>Close</button></p>";
+  Metro.dialog.create({ title: "<i class='fas fa-brush'></i> Brush Maintenance", content: html, toTop: true, width: 620, clsDialog: "dark" });
+  sblBrushFill();
+  sblBrushRequest(false);
+}
+function sblBrushLogChange() {
+  // The server stamps the date and broadcasts the new
+  // state; sblBrushReceive refills the box from it, so
+  // what is on screen is the saved truth.
+  sblBrushEmit('sblBrushLogChange');
+  sblSetHtml("sblBrushMsg", "");
+}
+function sblBrushSaveLimit() {
+  var v = parseFloat(sblFieldStr("sblBrushLimit"));
+  if (!isFinite(v) || !(v > 0)) { sblSetHtml("sblBrushMsg", "Type the limit as a number of hours above zero."); return; }
+  sblSetHtml("sblBrushMsg", "");
+  sblBrushEmit('sblBrushSetLimit', { limitHours: v });
+}
+// --- SBL Brush Maintenance (main-v53, v3.6.0, Dec 15 2026) END -----
+
 
 // --- SBL Tool Sheet (main-v40, v3.4.0, Dec 13 2026) BEGIN ---
 // THE TOOL SHEET (Dennis, Dec 13 2026 ~14:20-14:31 EST).
@@ -2075,6 +2439,13 @@ function sblToolSheetPrint() {
 // dialog is not draggable (the drag handler checks the
 // sbl-minimized class) until it is restored. Per-open state
 // only: a reopened dialog starts unminimized, as before.
+// SBL (v3.6.0 amend 13): the docked strip's width,
+// named once -- sblMinSet narrows a minimized dialog
+// to it and the dock layout steps by it. The value is
+// the 264 the feature has always used; only the
+// naming is new.
+var SBL_DOCK_WIDTH = 264;
+
 var sblDockedDialogs = []; // minimized dialogs, in dock order
 
 function sblMinHasClass(el, cls) {
@@ -2105,7 +2476,7 @@ function sblMinLayoutDock() {
     el.style.left = x + 'px';
     el.style.top = 'auto';
     el.style.bottom = '0px';
-    x += (el.offsetWidth || 264) + 8;
+    x += (el.offsetWidth || SBL_DOCK_WIDTH) + 8;
   }
 }
 
@@ -2138,7 +2509,7 @@ function sblMinSet(dlg, minimize) {
   if (minimize) {
     var st = {
       left: dlg.style.left || '', top: dlg.style.top || '', bottom: dlg.style.bottom || '',
-      width: dlg.style.width || '', hidden: []
+      width: dlg.style.width || '', height: dlg.style.height || '', hidden: []
     };
     for (i = 0; i < dlg.children.length; i++) {
       var ch = dlg.children[i];
@@ -2150,19 +2521,35 @@ function sblMinSet(dlg, minimize) {
     dlg.__sblMinState = st;
     if (dlg.classList && typeof dlg.classList.add === 'function') { dlg.classList.add('sbl-minimized'); }
     dlg.style.position = 'fixed';
-    dlg.style.width = '264px';
+    dlg.style.width = SBL_DOCK_WIDTH + 'px';
+    // SBL (v3.6.0 amend 4, Dec 15 2026): the HEIGHT is
+    // saved above and let go here. Until now nothing
+    // saved or cleared it, and the press that opened
+    // this path had just pinned the FULL height inline
+    // (the drag's size pin), so the "minimized" dialog
+    // stayed a 264 x full-height box floating where its
+    // bottom edge landed -- measured in the rig at
+    // 264 x 790, its title bar mid-screen -- instead of
+    // the title strip docked on the bottom edge this
+    // feature was built to be. With the height released
+    // to 'auto', the docked box wraps the one child
+    // still showing -- the title bar -- and bottom: 0
+    // in the dock layout puts that strip on the bottom
+    // edge, where a docked dialog belongs.
+    dlg.style.height = 'auto';
     sblDockedDialogs.push(dlg);
     sblMinHideOverlay(dlg, true);
     sblMinLayoutDock();
   } else {
     var idx = sblDockedDialogs.indexOf(dlg);
     if (idx >= 0) { sblDockedDialogs.splice(idx, 1); }
-    var st2 = dlg.__sblMinState || { left: '', top: '', bottom: '', width: '', hidden: [] };
+    var st2 = dlg.__sblMinState || { left: '', top: '', bottom: '', width: '', height: '', hidden: [] };
     for (i = 0; i < st2.hidden.length; i++) { st2.hidden[i].el.style.display = st2.hidden[i].display; }
     dlg.style.left = st2.left;
     dlg.style.top = st2.top;
     dlg.style.bottom = st2.bottom;
     dlg.style.width = st2.width;
+    dlg.style.height = st2.height || ''; // SBL amend 4: the saved height comes back with the rest
     if (dlg.classList && typeof dlg.classList.remove === 'function') { dlg.classList.remove('sbl-minimized'); }
     delete dlg.__sblMinState;
     sblMinHideOverlay(dlg, false);
@@ -2180,10 +2567,20 @@ function sblMinDecorate(dlg) {
   if (!title || typeof document === 'undefined' || typeof document.createElement !== 'function') { return; }
   var btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'button square sbl-dialog-min-btn';
+  // SBL (v3.6.0 amend 16, Dec 15 2026): no Metro
+  // button classes -- the filled square button
+  // was the big white box on the title in
+  // Dennis's photo of the New Project dialog (a
+  // filled 36px
+  // Metro block, flowing inline right after the
+  // title words, mid-header). The button wears only
+  // its own class now; the injected stylesheet
+  // below stands it at the title bar's top right,
+  // beside the closer -- a plain dash the closer's
+  // own size, like every standard window.
+  btn.className = 'sbl-dialog-min-btn';
   btn.textContent = '\u2013';
   btn.title = 'Minimize this dialog';
-  btn.style.cssText = 'margin-right:4px; min-width:26px;';
   btn.addEventListener('click', function(ev) {
     if (ev && ev.stopPropagation) { ev.stopPropagation(); }
     sblMinToggle(dlg);
@@ -2223,7 +2620,32 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   document.addEventListener('click', sblMinOnClick);
   try {
     var sblMinStyle = document.createElement('style');
-    sblMinStyle.textContent = '.dialog.sbl-minimized { z-index: 1050 !important; } .dialog.sbl-minimized .dialog-title { cursor: pointer; }';
+    // SBL (v3.6.0 amend 13, audit B-N1): the docked
+    // title stays on ONE line. At the dock width the
+    // long wizard titles wrapped, and the strip stood
+    // two lines tall (rig-measured 264 x ~127) instead
+    // of the one-line strip a docked window should be.
+    // Now the title never wraps and a truly long one
+    // ellipsises, and the restore button rides at the
+    // strip's top right, beside the closer, instead of
+    // being pushed off the end of the unwrapped line.
+    // SBL (v3.6.0 amend 16, Dec 15 2026): the same
+    // stylesheet now also carries the standard
+    // window pair for the OPEN dialog. The minimize
+    // button stands at the title bar's top right in
+    // the closer's own 36px box (right: 40px, just
+    // left of the closer at right: 4px) -- dash and
+    // cross on one baseline -- and the title keeps
+    // 76px of right padding so its words never run
+    // under the pair. Metro appends a closer to
+    // every dialog but hides it (its create default
+    // is closeButton: false, and nothing here asks);
+    // the display rules below let Metro's own closer
+    // show -- except docked (the strip never had
+    // one; amend 13's geometry stands) and except a
+    // dialog that opted out in its markup
+    // (data-close-button="false").
+    sblMinStyle.textContent = '.dialog.sbl-minimized { z-index: 1050 !important; } .dialog.sbl-minimized .dialog-title { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .dialog.sbl-minimized .dialog-title .sbl-dialog-min-btn { position: absolute; top: 4px; right: 30px; margin-right: 0; } .dialog .dialog-title { padding-right: 76px; } .dialog .dialog-title .sbl-dialog-min-btn { position: absolute; top: 4px; right: 40px; width: 36px; height: 36px; padding: 0; margin: 0; background: transparent; border: 0; box-shadow: none; -webkit-appearance: none; appearance: none; color: inherit; font-family: inherit; font-size: 20px; line-height: 36px; text-align: center; cursor: pointer; z-index: 101; } .dialog .dialog-title .sbl-dialog-min-btn:hover { background: rgba(127, 127, 127, 0.3); } .dialog .closer { display: block !important; } .dialog.sbl-minimized .closer { display: none !important; } .dialog[data-close-button="false"] .closer { display: none !important; }';
     (document.head || document.documentElement).appendChild(sblMinStyle);
   } catch (sblMinStyleErr) {}
   sblMinDecorateAll(document);
@@ -2257,9 +2679,12 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 // below: the page names the screen by its own title,
 // then walks through everything in it -- each field,
 // button and number, in the order it appears -- in
-// plain words. The entry list is the 34-entry
-// inventory in hotkeys-help-audit-v352.md; all 34 are
-// here, none skipped. The content is data in this
+// plain words. The entry list began as the 34-entry
+// inventory in hotkeys-help-audit-v352.md; v3.6.0's
+// amend 9 adds the three pages that version's new
+// features were missing -- the Auto-Run Queue, Shop
+// Overhead, and the Dimension Wizard's own walk --
+// 37 in all, none skipped. The content is data in this
 // file: it ships with the build, works offline, and
 // never phones home. Entry point: the ribbon's Help
 // button (app-index-v61) calls sblHelpOpen(). F1 is
@@ -2282,7 +2707,7 @@ var SBL_HELP_ENTRIES = [
       ["The thunder opening", "The program opens with its lightning and thunder opening. It lasts a few seconds and goes away by itself. It is just a hello."],
       ["The main window", "Then the main window appears. This is where you connect to the machine and run jobs. The big button row at the top is called the ribbon."],
       ["If a job was left unfinished", "If a job stopped last time and was never finished, a box pops up first, before anything else, asking if you want to pick that job up again. That box has its own help page: Unfinished job."],
-      ["The Dimension Wizard opening by itself", "The slab wizard opens on its own only after three things have happened: the machine is connected, the alarm is unlocked, and you have homed the machine this session. If it has not opened, one of those three has not happened yet. You can always open it yourself with the Dimension Wizard button on the ribbon."]
+      ["The wizard opening by itself", "The Surfacing / Flattening Wizard opens on its own only after three things have happened: the machine is connected, the alarm is unlocked, and you have homed the machine this session. If it has not opened, one of those three has not happened yet. You can always open a wizard yourself - the Flattener button or the Dimension Wizard button on the ribbon."]
     ], keys: "start; opening; splash; thunder; when i open the program" },
   { id: "machine-control", group: "Getting started", title: "Machine Control - the main screen", screen: "Machine Control",
     intro: "This is the screen you live on. It connects to the machine, shows where the cutter is, moves the cutter, and runs jobs. Here is what is on it.",
@@ -2296,7 +2721,7 @@ var SBL_HELP_ENTRIES = [
       ["Probe", "Opens the Probing Wizard, which finds edges and the top of your work with a touch plate or probe. It has its own help page: Probing Wizard."],
       ["Check Size", "Runs the cutter around the outside of the loaded job without cutting, so you can see the job fits on your wood before you start."],
       ["Open GCODE", "Opens a job file from your computer. The job loads into the editor and the 3D preview draws it."],
-      ["Run, Pause, Resume and Stop", "Run starts the loaded job. Pause holds it where it is. Resume starts it again from the pause. Stop ends the job."],
+      ["Run, Pause, Resume and Stop", "Run starts the loaded job. Pause holds it - and in this version the bit lifts a little way clear of the work while it is held. Resume first lowers the bit back to the exact depth it paused at, then starts the job again; if the program cannot be sure the bit is back at that depth, it will not resume and it tells you why. Stop ends the job."],
       ["Resume Job", "This button appears when a job was interrupted. It opens the resume helper, which walks you through picking the job up where it stopped. Help page: Resume interrupted job."],
       ["The override sliders", "While a job runs, these sliders nudge the feed rate (how fast the cutter moves through the wood), the spindle speed, and the jog speed, up or down from what the file asked for. 100% means 'just what the file says'."],
       ["The console", "The typing line and log at the bottom. The log shows everything the machine says. You can type a command on the line and press Enter to send it straight to the controller. While you are typing there, your keys are typing - they never jog the machine."],
@@ -2308,12 +2733,16 @@ var SBL_HELP_ENTRIES = [
   { id: "mini-dro", group: "Getting started", title: "Mini Digital Readout", screen: "Mini Digital Readout",
     intro: "A small readout window of its own, so the position numbers are never buried under another window.",
     items: [
-      ["What it is", "A small window that always stays on top and shows the live X, Y and Z position, big enough to read while you stand at the machine."],
-      ["Turning it on and off", "The Mini Digital Readout button on the ribbon opens it and closes it. It remembers where you left it on the screen."],
-      ["During the slab walk", "When you measure a slab with the Dimension Wizard, the Mini DRO opens by itself for the whole walk, so you can watch the numbers while you move the cutter. When the walk ends, it goes back to how it was before the walk."],
-      ["Pause and Resume", "It has its own Pause and Resume buttons, so you can hold a job without walking back to the main window."]
-    ], keys: "mini dro; small window; position window; readout" },
-  { id: "flattener-main", group: "The Dimension Wizard - measuring and flattening a slab", title: "The Dimension Wizard - first screen", screen: "Surfacing / Flattening Wizard",
+      ["What it is", "A small window that always stays on top and shows the live X, Y and Z position, big enough to read while you stand at the machine. It has no menu bar - no File, Edit, View, Window or Help across the top."],
+      ["Turning it on and off", "The Mini Digital Readout button on the ribbon is its only switch: the button opens it, and the button closes it. The X in the window's own corner never closes it - the X only minimizes it, so the readout is tucked away, never gone."],
+      ["Where it opens", "The first time it opens, it lands in the lower right corner of the screen, out from under your work. If you move it, it remembers where you left it and opens there from then on."],
+      ["Jogging from the Mini DRO", "The window carries its own carriage jog controls: step buttons of .1, .01 and .001 in, and continuous jog while you hold a button down. The button holds onto your pointer while you hold it, and the travel runs in short segments, so the jog stops the moment you let go - even if your pointer slips off the button. There is no Stop or Abort control on this window."],
+      ["Going to a number", "Tap the X, Y or Z number itself, type the position you want, and press Enter: the machine moves that one axis to that work position, and the other axes stay where they are. The number is read in the units the readout is showing. Z is one of the axes, so check the Z number before you press Enter - the bit goes to exactly that height. If the machine is not connected, the Mini DRO says so on its message line and nothing moves."],
+      ["The job line", "While a job runs, a line under the position shows the job's estimated total time, the time left, and the percent complete, so one glance tells you how far along the carve is."],
+      ["When it opens by itself", "Minimize the main window and the Mini DRO pops up by itself, so the numbers stay with you while the big window is out of the way. It also opens by itself for the whole Dimension Wizard slab walk, so you can watch the numbers while you move the cutter - and when the walk ends, it goes back to how it was before the walk."],
+      ["Pause and Resume", "The Mini DRO has its own Pause and Resume buttons, so you can hold a job and start it again without walking back to the main window. Pause here is the same server pause as the main panel's - and in this version the bit lifts clear of the work while the job is held. Resume starts the job again right from the Mini DRO itself."]
+    ], keys: "mini dro; small window; position window; readout; jog; pause" },
+  { id: "flattener-main", group: "The Dimension Wizard - measuring and flattening a slab", title: "The Dimension Wizard - first screen", screen: "Dimension Wizard / Surfacing / Flattening Wizard (the title matches the button you opened it with)",
     intro: "This wizard flattens slabs and spoilboards. The first screen is only about the tool and the cut. Fill it in, then press Proceed.",
     items: [
       ["Units", "Millimeters or Inches. Every number on this screen is read in the units you pick here."],
@@ -2321,7 +2750,7 @@ var SBL_HELP_ENTRIES = [
       ["Stepover", "How far the bit steps sideways between passes, as a percent of the bit's width. A smaller stepover makes a smoother surface but takes more passes. 40% is a good everyday pick."],
       ["Feedrate", "How fast the cutter travels through the wood. The Tool Setup row below can set this for you."],
       ["Spindle RPM", "How fast the spindle turns. On a router this is the speed your dial setting gives. The Tool Setup row below can work it out for you."],
-      ["Tool Setup (Use my tool setup)", "Pick your bit and your wood, press Use my tool setup, and the program fills in Feedrate and Spindle RPM from your Tool Setup - numbers worked out for your machine, your bit and that wood."],
+      ["Tool Setup (Use my tool setup)", "Pick your bit and your wood, pick the flutes (O, 1, 2, 3 or 4 - O is a single-edge bit and counts as 1), and press Use my tool setup. The program fills in the Bit Diameter and Spindle RPM from that pick, and the Feedrate too - unless you typed a feedrate yourself, because a number you typed is yours and is never overwritten. Changing the flutes pick works the numbers out again on the spot."],
       ["The slab's size", "There is no Width or Length to type in on this screen: the six points you capture on the slab itself measure its size for you, corner to corner, with the bit's width taken out. Every pass is planned from those measurements."],
       ["Grain Direction", "Which way the wood grain runs. The wizard plans its passes around it."],
       ["Cut Depth per Pass", "How deep each pass may cut. Shallow passes are easier on the bit and the machine."],
@@ -2330,7 +2759,7 @@ var SBL_HELP_ENTRIES = [
       ["Proceed", "Takes you to the second screen, The Slab, where the wizard checks the zero and asks what kind of slab you have."],
       ["Cancel", "Closes the wizard. Nothing is sent to the machine."]
     ], keys: "dimension wizard; flatten a slab; surfacing; first screen; spoilboard" },
-  { id: "the-slab", group: "The Dimension Wizard - measuring and flattening a slab", title: "The Dimension Wizard - The Slab (second screen)", screen: "Surfacing / Flattening Wizard - The Slab",
+  { id: "the-slab", group: "The Dimension Wizard - measuring and flattening a slab", title: "The Dimension Wizard - The Slab (second screen)", screen: "Dimension Wizard - The Slab / Surfacing / Flattening Wizard - The Slab (the title matches the button you opened it with)",
     intro: "The second screen makes sure Z is zeroed off the wasteboard first, then asks what kind of slab you are working with.",
     items: [
       ["Has the bit been changed?", "If Z was already zeroed in this wizard, it asks this first. Same bit still in the spindle: the stored zero stands - press No - same bit, use the stored zero. You changed the bit: its length is different, so press Yes - bit changed, zero again."],
@@ -2338,7 +2767,7 @@ var SBL_HELP_ENTRIES = [
       ["Zero Z off the wasteboard", "If you have not zeroed: jog the bit down until it just touches the wasteboard, beside the slab, not on it, then press Set Z zero here."],
       ["Slab Flattening", "The measuring way: you jog to points on the slab itself and capture each height. On the capture screen you also pick the slab's shape - flat, or cupped. The wizard works the passes out by itself, un-cupping included."],
       ["Which side", "Side 1 - flatten first face, or Side 2 - flipped, finish to height. Side 2 asks for the Finished height: how thick the slab should be when it is done."],
-      ["Slab Flattening - capture the six heights", "Opens the measuring screens: the loop walk around the slab. Help page: The loop walk."],
+      ["Slab Flattening - capture the six heights", "Opens the measuring screens: the loop walk around the slab. In the Dimension Wizard the same button reads 'Dimensioning - capture the six points'. Help page: The loop walk."],
       ["Build the job", "Makes the flattening job from everything measured so far and loads it, ready to run."],
       ["Flat - build the job", "A plain surfacing pass over the slab the six captured points measure. It needs the points captured first - they are what sets the size now."],
       ["Close", "Closes this screen, and stops any jog travel still running."]
@@ -2355,11 +2784,27 @@ var SBL_HELP_ENTRIES = [
       ["Corner 3 (back-right): Y3, X3, Z4", "Y3 on the back edge. X3: cutter right of the slab, the left side of the cutter kissing the right edge - this edge is where X = 0 comes from. Z4: touch the top of the corner."],
       ["Middle of the right end: Z5", "Slide along the right end to its middle and touch the top face."],
       ["Corner 4 (front-right): X4, Y4, Z6", "X4 on the right edge, Y4 on the front edge, then Z6 on top of the corner. That is the whole loop."],
-      ["The Set buttons", "Each step has one Set button, named for its point - Set Y1, Set X1, and so on. Press it when the cutter is touching. The walk moves on by itself."],
-      ["The number boxes", "You can also type a reading into a point's box instead of jogging to it - handy if you wrote the numbers down earlier. Typing records the same point, the same way."],
+      ["The Set buttons", "Each step has one Set button, named for its point - Set Y1, Set X1, and so on. Press it when the cutter is touching. The walk moves on by itself. Each step also has a Probe button (the Capture The Six Heights page explains it, under 'Probing a reading'), a Back button if you stepped past a point, and the live position numbers at the top of the column, so you can watch the cutter's position without opening anything else."],
+      ["The number boxes", "You can also type a reading into a point's box instead of jogging to it - handy if you wrote the numbers down earlier. Type the number and press Enter to save it. Typing records the same point, the same way."],
       ["Safety: every Set turns continuous jog off", "After each Set, continuous jog is switched off, so the machine can never keep travelling on its own while you read the next step. Turn it back on yourself if you want it for the next move."],
       ["Stopping the walk", "You can stop the walk and come back later. Points already set are saved the moment they land - closing the wizard never loses them."]
     ], keys: "measure the slab; walk; set points; corners; how do i measure" },
+  { id: "dimension-walk", group: "The Dimension Wizard - measuring and flattening a slab", title: "The Dimension Wizard walk - six stops, three readings each", screen: "Dimensioning - measure the slab in one walk",
+    intro: "The Dimension Wizard measures the flipped slab with a walk of its own. Six stops around the slab, and at every stop you set that stop's own X, Y and height. This is the Side 2 walk - the slab has been flipped onto the true face Side 1 left - and the points are captured fresh on the flipped slab: the walk takes its numbers from the slab as it lies now, not from anything measured before the flip.",
+    items: [
+      ["Walk me around the slab", "The walk opens with its plan and this button. The capture screen's picture shows the slab, and the column at the picture's right holds the live position numbers and the walk itself."],
+      ["The six stops, in order", "1 the front-left corner. 2 the middle of the left edge. 3 the back-left corner. 4 the back-right corner. 5 the middle of the right edge. 6 the front-right corner. The line under the walk's title keeps your place: a stop already set shows green, the stop you are on is bold."],
+      ["Why the middles set X and Y too", "Stops 2 and 5 are whole points, not just heights. Each middle sets its own X, Y and height, because a bowed edge is measured where it actually bows - not where a straight line between the corners would put it."],
+      ["Three readings at every stop", "Each stop has three rows - X, Y and Z, named for the stop: X1, Y1 and Z1 at stop 1, up to X6, Y6 and Z6 at stop 6. A reading that has not been set yet says 'not set'."],
+      ["Set (the green button)", "Jog the cutter to the spot, then press that reading's Set button: the number is taken from the machine's live position - the same numbers the Mini DRO is showing. For an X or a Y, bring the SIDE of the cutter until it just kisses the slab's edge. For a Z, lower the bit until it just touches the top face."],
+      ["The Mini DRO", "It opens by itself for the whole walk, so you can watch the position numbers while you move the cutter - and the Set buttons take their numbers from that same live position. When the walk ends, the Mini DRO goes back to how it was before the walk."],
+      ["Probe", "Nearly every reading also has a Probe button: foil tape on the slab's edge, the probe clip on the bit, and the machine makes the last of the approach itself and takes the reading off the touch. The spindle stays OFF for every probe, and the first probe of a session needs the touch test first. One reading has no Probe - a middle stop's Y: that one is where you point the bit along the edge, and the panel says so in words."],
+      ["Set typed", "You can type a reading into a stop's box instead of jogging to it: type the number, then press Enter or the Set typed button. A box whose contents are not a number is refused out loud, and nothing is captured."],
+      ["I am entering the bit's EDGE, not its centre", "Tick this when the cutter's centre cannot reach the line - at the end of the machine's travel, say - and you jog until the bit's edge is on the line instead. The stored reading is moved half a bit diameter inward, to the centre the program works from."],
+      ["Back, Next stop and Stop the walk", "Next stop moves on; at stop 6 it reads Finish the walk. Back steps back one stop. Stop the walk puts the walk away - readings already set are kept, and a stop with all three readings in has already landed its point."],
+      ["Safety: every Set turns continuous jog off", "After each Set, continuous jog is switched off, so the machine can never keep travelling on its own while you read the next step. Turn it back on yourself if you want it for the next move."],
+      ["What the six points fix", "The four corners fix the slab's true size and its squared frame - and corner 1, the front-left corner, becomes 0,0: the corner every job on this piece starts from. When all six stops are in, the walk says so. Then the review lets you check every number before anything is built - help page: Check your points and choose the finished size."]
+    ], keys: "dimension walk; dimensioning walk; six stops; capture the six points; dimension wizard measuring; middles; bowed edge" },
   { id: "cup-setup", group: "The Dimension Wizard - measuring and flattening a slab", title: "Cup Setup - Measure The Slab", screen: "Cup Setup - Measure The Slab",
     intro: "The older measuring route for a cupped slab: six heights - the two ends of the slab, with a middle height for each end. The wizard works out how cupped the slab is from the six numbers.",
     items: [
@@ -2369,7 +2814,7 @@ var SBL_HELP_ENTRIES = [
       ["Done", "Saves the six heights and takes you back. Then press Build the job on the wizard's second screen."],
       ["The red NOT SAVED warning", "If a height could not be saved, this screen says so in red. Keep the window open, write the numbers down, and get help - closing the program would lose them."]
     ], keys: "cup setup; cupped slab; six heights; old way" },
-  { id: "capture-heights", group: "The Dimension Wizard - measuring and flattening a slab", title: "Capture The Six Heights", screen: "Slab Flattening - Capture The Six Heights",
+  { id: "capture-heights", group: "The Dimension Wizard - measuring and flattening a slab", title: "Capture The Six Heights", screen: "Dimension Wizard - Capture The Six Points / Slab Flattening - Capture The Six Heights (the title matches the button you opened it with)",
     intro: "This is the measuring screen the loop walk runs on. It holds the slab's shape, the plan, and the six heights.",
     items: [
       ["Slab profile", "Tell the wizard the slab's shape: No cup - flat profile; Cupped - U (low middle); Cupped - n (high middle). The drawing changes to match, and the passes are planned for that shape."],
@@ -2377,15 +2822,15 @@ var SBL_HELP_ENTRIES = [
       ["Is this the same slab?", "If all six heights are on record from an earlier measuring session, the wizard asks this before using them. Same slab: they stand, and you go straight to the review. Different slab: the old heights are cleared and you measure fresh."],
       ["Clear all captured points", "Throws away the points measured so far, so you can start the measuring over. The clear is saved, like every change."],
       ["Your points are saved as you go", "Every point is written down the moment it lands. Close the wizard, close the program - the points are still there when you come back, and measuring picks up at the first missing point."],
-      ["Probing a reading", "With foil tape on the slab's edge and the probe clip on the bit, each reading's Probe button lets the machine make the last of the approach itself and take the reading off the electrical touch. The spindle stays OFF for every probe. The first probe of a session needs the touch test first: the program has to see the bit touch the foil once, so it knows the circuit works, before it trusts a probe."],
-      ["Squaring the job, and final dimensions", "If the slab sits skewed on the machine, the wizard squares the job frame to a true rectangle: corner 1 stays the anchor, the front edge is the reference line, and the flattening passes run parallel to that edge, so the finished piece comes out with right angles at its corners. The squaring is worked out from the captured corners with the standard trig -- sine, coziness and tangent. On the review you can also type the FINAL dimensions -- width, depth and finished thickness: the job finishes the piece at exactly those numbers, and a size the measured slab cannot give is refused out loud. When the squared frame cannot seat the size asked for -- a blank with an acute corner at corner 1 is the common case -- the wizard works out the largest true rectangle the blank does give and offers it instead: the max rectangular piece you can get from this blank. Take the offer and the job runs at that size, with the rectangle corner 1 as the new true 0,0."]
+      ["Probing a reading", "With foil tape on the slab's edge and the probe clip on the bit, each reading's Probe button lets the machine make the last of the approach itself and take the reading off the electrical touch. The spindle stays OFF for every probe. The first probe of a session needs the touch test first: the program has to see the bit touch the foil once, so it knows the circuit works, before it trusts a probe. One exception: a middle point's Y in the Dimension Wizard has no Probe - that one is simply where you point the bit along the edge."],
+      ["Squaring the job, and final dimensions", "If the slab sits skewed on the machine, the wizard squares the job frame to a true rectangle: corner 1 stays the anchor, the front edge is the reference line, and the flattening passes run parallel to that edge, so the finished piece comes out with right angles at its corners. The squaring is worked out from the captured corners with the standard trig -- sine, coziness and tangent. On the review you can also type the FINAL dimensions -- width, depth and finished thickness: the job finishes the piece at exactly those numbers, and a size the measured slab cannot give is refused out loud. When the squared frame cannot seat the size asked for -- a blank with an acute corner at corner 1 is the common case -- the wizard works out the largest true rectangle the blank does give and offers it instead: the max rectangular piece you can get from this blank. Take the offer and the job runs at that size, with the rectangle corner 1 as the new true 0,0. That new 0,0 is a dimensioning (Side 2) thing - surfacing on Side 1 never moves 0,0."]
     ], keys: "capture; six heights; slab profile; cupped; same slab" },
   { id: "two-sided", group: "The Dimension Wizard - measuring and flattening a slab", title: "Flattening both sides - Side 1, flip, Side 2", screen: "Side 1 - Flatten First Face / Side 1 - Then Flip / Side 2 - Final Thickness",
     intro: "A cupped or rough slab is a two-sided job. One side is flattened first, then the slab is flipped, and the second side is flattened against the true face the first side made.",
     items: [
       ["Side 1 - Flatten First Face", "This job flattens the face that is up. It only has to make ONE true, flat face - it does not promise a thickness yet."],
       ["Side 1 - Then Flip", "When Side 1 finishes, this box tells you to flip the slab over, so the flat face sits down on the wasteboard. Now the slab cannot rock, and the second side's heights are honest."],
-      ["Side 2 - Final Thickness", "This job flattens the second face down to the Finished height you typed on The Slab screen - the thickness the slab should end at."],
+      ["Side 2 - Final Thickness", "This job flattens the second face down to the Finished height you typed on The Slab screen - the thickness the slab should end at. You measure the slab again first: the flip moved everything, so Side 1's points do not carry over. Capture the six points fresh on the flipped slab, then run Side 2."],
       ["The bit question, again", "If you change the bit between sides, say so when asked: a different bit has a different length, and Z must be zeroed off the wasteboard again. Same bit: the stored zero stands."]
     ], keys: "flip; two sides; side 1; side 2; thickness" },
   { id: "review-dimension", group: "The Dimension Wizard - measuring and flattening a slab", title: "Check your points and choose the finished size", screen: "The review - after the six heights",
@@ -2393,10 +2838,11 @@ var SBL_HELP_ENTRIES = [
     items: [
       ["The locked outline", "The four corners joined up: the slab's true outline, drawn the way you stand at the machine. If the outline looks wrong, one of the points is wrong."],
       ["The point boxes (X1 to Y4, Z1 to Z6)", "Every measured number sits in its own box. A corner's X and Y share the corner's number: corner 1 is front-left, then around - 2 back-left, 3 back-right, 4 front-right. You can type a correction into any box."],
-      ["The dimension boxes (finished width and length)", "Type the exact size you want the finished piece to be. The wizard works out where the piece sits on the slab and stores its 0,0 - anchored at corner 1, so X1, Y1 becomes X0, Y0."],
-      ["When the size will not fit", "The wizard says so in plain words - 'Your dimensions will not be sufficient for this piece' - and offers the biggest piece the slab CAN make: 'The best we can make this piece is...' Press Use the best size to take the offer, or change your numbers."],
+      ["The dimension boxes (finished width and length)", "Type the exact size you want the finished piece to be. The wizard works out where the piece sits on the slab and stores its 0,0 - anchored at corner 1, so X1, Y1 becomes X0, Y0. Beside width and length there is a third box: Finished thickness - the thickness the piece should end at."],
+      ["When the size will not fit", "The wizard says so in plain words - 'Your dimensions will not be sufficient for this piece' - and offers the biggest piece the slab CAN make: 'The best we can make this piece is...' Press Use the best size to take the offer, or change your numbers. Often the offer is the biggest true rectangle the whole blank gives: 'The max rectangular piece you can get from this blank is...' Take it, and that rectangle's corner 1 becomes the new 0,0."],
       ["The stored 0,0 line", "The review states the stored 0,0 in machine numbers. That is the corner every job on this piece will start from."],
-      ["Build the job", "Makes the job from the checked points and loads it, ready to run."]
+      ["Build the job", "Makes the job from the checked points and loads it, ready to run."],
+      ["Back - fix the points", "Takes you back to the capture screen, so you can fix a point that is wrong and come forward to the review again. Nothing you measured is lost."]
     ], keys: "review; check points; finished size; dimension; counter offer; best we can make" },
   { id: "my-machine", group: "Your machine and your tools", title: "This Is My Machine", screen: "This Is My Machine",
     intro: "Tell the program what your machine is, once. From then on, the Tool Setup and the Tool Sheet speak to THIS machine - its router or spindle, its drive. You find it in the Wizards & Tools menu.",
@@ -2451,7 +2897,8 @@ var SBL_HELP_ENTRIES = [
       ["Total elapsed time", "How long the job took, all of it - every run and every resume added together, crashes included."],
       ["Save for future reference", "Pins this job in the Job Log with its total time, so you can look back later at what it really took. Help page: Job Log and Job Stats."],
       ["Not now", "Closes the box without saving the record."],
-      ["The completion message", "Some files carry their own message for the end of the job. When one does, a box shows 'Job completed in...' with the time, and then the file's message."]
+      ["The completion message", "Some files carry their own message for the end of the job. When one does, a box shows 'Job completed in...' with the time, and then the file's message."],
+      ["The electric cost", "The completion also works out the job's electricity cost at the shop's rates: the log prints 'This job's electric cost: $...' with the kilowatt-hours it used, and the cost stays on the job's record. The rates are set under Wizards & Tools - Shop Overhead. Help page: Shop Overhead - what a carve costs in electricity."]
     ], keys: "job finished; done; how long did it take; complete" },
   { id: "resume-job", group: "Running jobs and picking up where you left off", title: "Resume interrupted job", screen: "Resume interrupted job",
     intro: "A job stopped - a crash, a power cut, a stop you pressed. This helper picks it up where it left off, in three short steps and one button. Nothing here runs until you press Resume Job.",
@@ -2462,7 +2909,7 @@ var SBL_HELP_ENTRIES = [
       ["Step 3 - Pick up from line", "The line to restart from. It starts on the recorded stop line. The job actually restarts 10 lines earlier than the number you leave here, so the cutter re-cuts a short overlap instead of leaving a gap at the seam. Type a lower number to back up further."],
       ["The orange warning", "If you type a line PAST the recorded stop, an orange box warns you: the tool has not cut there yet, and starting there would skip uncut wood. Tick 'I understand - start at my line anyway' only if you mean it."],
       ["Stopping point - check the pickup against the piece", "Shows roughly where the tool was at the pickup line. The button 'Lift Z, move X/Y to this point' lifts the cutter to the file's safe height first, then moves X, then Y - never down - so you can see with your own eyes whether the line matches where the cut stopped."],
-      ["Find line from current position", "The resume-by-position way, and the one to trust most: jog, or move the carriage by hand, until the tool sits where the cut visibly stopped on the piece, then press this button. The program finds the line for that spot. A stored line count can be wrong; the mark on the wood cannot."],
+      ["Find line from current position", "The resume-by-position way, and the one to trust most: jog, or move the carriage by hand, until the tool sits where the cut visibly stopped on the piece, then press this button. The program finds the line your tool is sitting on - G-code is G-code: a position is a position, in whichever file you point it at. The tool does NOT have to sit at the end of a line - a stop in the middle of a move counts too, and the match says how far your spot is from the line. If nothing passes near, it offers the closest line end it has, with its distance, so you can judge it against the cut yourself. The search normally runs over the recorded run's own lines - the lines that were really cut. But if the file in the editor is a different one than the recorded run's - you regenerated or re-saved it after the stop, or loaded a corrected copy - the dialog lets you search the loaded file instead: the program prepares the loaded copy, finds the line for your spot in it, and the pickup is built from that line, with the same safe-retract restart as always. The recorded stop is a memory aid, not the last word. A stored line count can be wrong; the mark on the wood cannot."],
       ["Resume Job", "Starts the job again. The cutter re-enters at the last safe lift at or before the pickup line: spindle and feed come back, Z lifts to the safe height, then it moves X, then Y, then Z down - one axis at a time - and cutting continues from there."],
       ["Cancel", "Closes without resuming. The saved position is kept."]
     ], keys: "resume; pick up where; restart a stopped job; interrupted; crashed job; power loss" },
@@ -2489,9 +2936,22 @@ var SBL_HELP_ENTRIES = [
   { id: "job-log", group: "Running jobs and picking up where you left off", title: "Job Log and Job Stats", screen: "Job Log / Job Stats",
     intro: "The program's memory of the jobs it has run. You find the Job Log in the Wizards & Tools menu.",
     items: [
-      ["Job Log", "The list of jobs the program remembers - including the ones you pinned with Save for future reference on the Job complete box, each with its total time."],
+      ["Job Log", "The list of jobs the program remembers - including the ones you pinned with Save for future reference on the Job complete box, each with its total time. In this version, each entry also shows what its electricity cost."],
       ["Job Stats", "The numbers about a job: how long it ran, how many lines it had, and how far it got. Useful when a customer asks what a carve really took."]
     ], keys: "job log; history; how long did that job take; past jobs" },
+  { id: "auto-run-queue", group: "Running jobs and picking up where you left off", title: "Auto-Run Queue - one job after another", screen: "Auto-Run Queue - load the project and walk away",
+    intro: "Line up a row of job files and the program carves them one after another, by itself. You press the Auto-Run Queue button on the ribbon, load the project, and walk away - the queue stops on its own only when the next file needs a different bit.",
+    items: [
+      ["Add files", "Press Add files and pick the job files, in the order you want them carved. The box takes .gcode, .nc, .tap, .cnc and .txt files, and you can pick several at once. A file that cannot be read is refused out loud and is not queued."],
+      ["The bit under each file's name", "As a file is added, the program reads the bit it needs out of the file itself: a Tool: or Bit: note written at the top of the file wins; with no note, the file's first tool change (its T number) speaks for it. The bit is printed under the file's name, so you can check the order before anything runs. A file that changes tools partway through its own run says so under its name."],
+      ["The arrow buttons", "Move a file one place up or down the order. A move that cannot happen says so on the box's message line - a file already at the top or the bottom stays put - and no file moves while the queue is running."],
+      ["The trash button", "Takes a file out of the queue. The file that is running right now cannot be taken out: stop the queue first. The box says so if you try."],
+      ["Start the queue", "Starts the first file that is not already done. An empty queue, and a queue that is already running, are refused in plain words on the message line."],
+      ["When a file finishes", "It is marked done, and if the next file needs the same bit, it starts by itself - no button to press. The line at the bottom keeps the whole run's totals: one combined run time and one combined electric cost for all the files together."],
+      ["Tool change - the queue is waiting", "When the next file needs a different bit, the queue stops and a box names the file and the bit it needs - read from that file's own G-code. Change the bit, then press 'Bit changed - run it'. Nothing runs until you do. 'Stop the queue' ends the queue instead."],
+      ["Stop the queue", "Stops the starting of new files - nothing more starts on its own. It does not stop the file on the machine: that file finishes, or you stop it from the ribbon as always."],
+      ["If a file does not finish clean", "The queue halts and says so on the message line: the file is marked stopped, and no next file starts."]
+    ], keys: "queue; one job after another; jobs in order; walk away; next file starts by itself; run my files" },
 
   { id: "keyboard-shortcuts", group: "Keys, macros and handy tools", title: "Keyboard Shortcuts", screen: "Keyboard Shortcuts",
     intro: "These keys run the machine from your keyboard. You find the panel in the Wizards & Tools menu. Every key can be changed, and the panel explains each one in plain words.",
@@ -2525,7 +2985,7 @@ var SBL_HELP_ENTRIES = [
       ["Probe", "Starts the routine. Keep a hand near the stop button the first time you run any routine."],
       ["Endmill Probe Routine", "Measures the bit's own width, so the program knows the true size of the bit in the spindle."],
       ["Edit Custom Probe", "For your own probe setup: its sizes and offsets, so the routines measure from the right places."],
-      ["Probing and the Dimension Wizard", "For slab work you do not need any of this: the Dimension Wizard measures with the bit itself - no probe to own, and no probe to break. The probe still works in this program exactly as it always has. The wizard is simply the better tool for a slab."]
+      ["Probing and the Dimension Wizard", "For slab work, measuring by hand needs no probe at all - you touch the bit's side to the edge and press Set. But if you do have a probe clip, the wizard can use it: put foil tape on the slab's edges, clip the probe to the bit, and each point's Probe button lets the machine make the last of the approach itself. The first probe of a session needs a touch test, and the spindle stays OFF for every probe. Help page: Capture The Six Heights."]
     ], keys: "probe; touch plate; zero with a plate; find the corner; xyz probe" },
   { id: "mobile-jog", group: "Keys, macros and handy tools", title: "Mobile Jog Widget", screen: "Mobile Jog Widget (Jog Widget)",
     intro: "A page that turns your phone into a jog pendant - a hand control you can carry to the machine. You find it in the Wizards & Tools menu.",
@@ -2549,6 +3009,29 @@ var SBL_HELP_ENTRIES = [
       ["Prepare USB Flashdrive for Interface", "Makes a USB stick that an OpenBuilds Interface (the little pendant screen) can boot and run from."],
       ["Take care", "Flashing wipes the controller's settings. Back up the Grbl Settings first (help page: Grbl Settings), and do not unplug anything while it runs."]
     ], keys: "firmware; flash; new controller board; usb stick; interface" },
+  { id: "shop-overhead", group: "Keys, macros and handy tools", title: "Shop Overhead - what a carve costs in electricity", screen: "Shop Overhead",
+    intro: "Every finished job gets priced for the electricity it used. This box holds the rates the pricing works from - what the shop's machines draw, and what power costs. You find it in the Wizards & Tools menu.",
+    items: [
+      ["Electricity ($ per kWh)", "What one kilowatt-hour of power costs you - the price on your power bill. It starts at $0.20. A watt is how fast a machine drinks power; a kilowatt-hour is a thousand watts running for one hour."],
+      ["The CNC stack while carving (watts)", "The four things that run while a job carves, each with its draw: Laptop 420, Router (DeWalt DWP611) 840, X-Controller 399.6, Dust collector 960 - 2,619.6 watts together. The numbers start from the shop's own meter readings; change any of them if your machines differ."],
+      ["Standing overhead (watts)", "What the shop draws whether it carves or not: Lights 288, TV 45, AT&T gateway 12 - 345 watts. A job that runs for an hour also carries an hour of these."],
+      ["Internet ($ per month)", "The internet bill - $30.25 a month as it starts. Every job carries a small slice of it, worked out by the hour."],
+      ["Pellet stove", "The stove's draw (150 watts), the price of a 40 lb bag ($7.50), and how many hours one bag lasts (8). Tick 'The stove is running' and each job also carries the stove's power and its fuel for the job's hours. Leave it unticked when the stove is off."],
+      ["The line at the bottom", "It adds your numbers up: the stack watts, the standing watts, and the all-in cost of one carving hour at these rates. At the starting numbers, one carving hour costs $0.63 - or $1.60 an hour with the stove running."],
+      ["Save the rates", "Saves your numbers and hands them to the part of the program that prices the jobs, so every job finished from then on is priced at your rates. If the save cannot be written, the box says so in red and nothing changes."],
+      ["Where a job's price shows up", "When a job finishes, the log prints its cost - 'This job's electric cost: $...' - with the kilowatt-hours it used, and the cost is kept on the job's own record. Run a row of jobs in the Auto-Run Queue and their costs are added into one combined total. Help page: Auto-Run Queue."]
+    ], keys: "overhead; electric cost; electricity; what does a carve cost; power bill; kwh; rates" },
+  { id: "brush-maintenance", group: "Keys, macros and handy tools", title: "Brush Maintenance - the router's carbon brushes", screen: "Brush Maintenance",
+    intro: "Brush Maintenance keeps track of the router's carbon brushes: when they were last changed, and how many carving hours they have on them since. It is how the brushes never get to stop a carve cold. You find it in the Wizards & Tools menu, beside Shop Overhead.",
+    items: [
+      ["What the brushes are", "The router's motor is fed its power through two small blocks of carbon called brushes, pressed against its spinning middle. They wear down a little with every hour the router runs. Worn out, they can stop the router in the middle of a carving - and a stopped router can ruin the piece."],
+      ["Last brush change / the hours", "The top of the box says when the last change was logged, and how many carve hours the Job Log holds since then. Only real carving time counts - the hours jobs actually ran."],
+      ["Log brush change", "Changed the brushes? Press this button. The program stamps the change with the date, adds it to the log in the box, and starts the hour count over from zero. There is nothing to type - the date is the record."],
+      ["The hour limit", "When the carved hours reach the limit, the program warns you. The limit starts at 100 hours: DeWalt's own book for the DWP611 router says to check the brushes at about 100 hours of use. Type a different number and press Save the limit if you want the warning sooner or later."],
+      ["The warning box", "Past the limit, a box pops up when the program starts and when a job finishes: 'Check your brushes - it's been ... hours since the last change and you may need to change them.' It does not nag - once it has shown, it stays quiet until you log a change, move the limit, or carve 10 more hours. Its buttons let you log the change right there, or just close it."],
+      ["The 1/8 inch rule", "Looking good and being good are two different animals - a brush can look fine and be done. The real check is the carbon left: a copper wire is tamped into the top of the brush, and when less than 1/8 inch of carbon is left before the copper reaches the end of the brush slot, the brush has roughly 3 hours of life left. That is change-now territory, not check-soon."],
+      ["No brush change recorded yet", "Until the first change is logged, the box says so plainly, and the hours are counted from the start of the Job Log - every job the program has on record. Log the first change and the count starts over from there."]
+    ], keys: "brushes; carbon brush; brush change; check your brushes; router brushes; dwp611" },
   { id: "grbl-settings", group: "Settings", title: "Grbl Settings", screen: "Grbl Settings",
     intro: "The controller's own settings live on the controller, numbered with a $ - like $130. They say how big the machine is, how fast it may go, and how its switches behave. This tab is the list of them.",
     items: [
@@ -2587,6 +3070,7 @@ var SBL_HELP_ENTRIES = [
     items: [
       ["Grbl Alarm:", "The controller stopped on purpose, to protect the machine or the work - most often because the cutter reached a limit switch, or the machine was pushed past where it may go. The words after ALARM: say which one it was, with a number."],
       ["Clear Alarm", "Clears the alarm so the machine can move. Then home the machine - after an alarm, the controller does not trust its own position, and neither should you."],
+      ["The alarm bar", "If an alarm lands while a job is banked, a bar across the top offers two ways out: Unlock only - keep my job, which clears the alarm and keeps the job saved for Resume; or Unlock & empty the queue, which clears the alarm and throws the banked job away."],
       ["Grbl Error:", "The controller was sent a line it could not understand, and it is showing you the line and the reason. OK clears the box, and the alarm state with it."],
       ["If it keeps happening", "Write down the number after ALARM: or error:. The same number every time is a clue, not bad luck - send it through Feedback."]
     ], keys: "alarm; error; machine stopped; limit switch; what does alarm mean" },

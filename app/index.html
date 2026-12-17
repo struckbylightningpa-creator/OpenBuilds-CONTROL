@@ -75,8 +75,8 @@
     <div class="window bd-black" style="height: 100vh; overflow-y: hidden;">
       <div id="windowtitlebar" class="window-caption bg-black bd-black" style="-webkit-app-region: drag; height: 42px; padding-left: 3px;">
         <!-- <span class="icon mif-cog"></span> -->
-        <span><img src="/img/electron-logo.svg" height="38" title="SBL Mission Control build v3.5.9" /></span>
-        <span class="title" id="windowtitle" style="padding-left: 10px;">SBL Mission Control v3.5.9</span>
+        <span><img src="/img/electron-logo.svg" height="38" title="SBL Mission Control build v3.6.0" /></span>
+        <span class="title" id="windowtitle" style="padding-left: 10px;">SBL Mission Control v3.6.0</span>
 
         <div class="buttons" style="-webkit-app-region: no-drag">
           <span title="Minimize" class="btn-custom" onclick="socket.emit('minimize')"><i class="fas fa-window-minimize"></i></span>
@@ -105,6 +105,22 @@
           <span id="sblLockTitle">LOCKED</span>
           <span id="sblLockReason"></span>
           <button id="sblLockBtn" type="button" onclick="sblLockUnlock()">Unlock &amp; Home</button>
+        </div>
+        <!-- SBL (app-index-v69, v3.6.0, Dec 15 2026): the
+             in-app ALARM RECOVERY bar. When the machine
+             alarms mid-session (a probe miss, a hard
+             limit), websocket.js (sblAlarmOnStatus) shows
+             this bar with the alarm's own words and the
+             two sanctioned ways out: Unlock only ($X --
+             the job stays banked and resumable) or Unlock
+             & empty the queue (the ribbon's heavy reset).
+             The startup lock bar above keeps its own
+             flow; this bar never shows while it is up. -->
+        <div id="sblAlarmBar" class="sbl-lock-bar" style="display: none; background-color: #7b241c;">
+          <span id="sblAlarmTitle">ALARM</span>
+          <span id="sblAlarmReason" style="font-size: 14px; font-weight: normal; margin-left: 10px;"></span>
+          <button id="sblAlarmUnlockBtn" type="button" onclick="sblAlarmUnlock(1)">Unlock only - keep my job</button>
+          <button id="sblAlarmClearBtn" type="button" onclick="sblAlarmUnlock(2)">Unlock &amp; empty the queue</button>
         </div>
         <nav data-role="ribbonmenu" class="mt-1">
           <ul class="tabs-holder">
@@ -216,7 +232,7 @@
                 <span class="title">Firmware Reset Defaults</span>
               </div>
               <div class="group estop">
-                <button class="ribbon-button" onclick="socket.emit('clearAlarm', 2)">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm')">
                   <span class="icon">
                     <span class="fa-layers" data-toggle="tooltip" data-placement="bottom" title="Flashes red when machine has entered ALARM state, click Clear Alarm button">
                       <i id="navbellBtn3" class="fas fa-bell fg-red" style="display: none;"></i>
@@ -225,7 +241,7 @@
                   </span>
                   <span class="caption">Unlock<br>Alarm</span>
                 </button>
-                <button class="ribbon-button" onclick="socket.emit('stop', { stop: false, jog: false, abort: true});">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('stop', { stop: false, jog: false, abort: true }, 'Abort')">
                   <span class="icon">
                     <span class="fa-layers fa-fw">
                       <i class="fas fa-circle fg-red" data-fa-transform="grow-8"></i>
@@ -324,7 +340,7 @@
                 <span class="title">Firmware Reset Defaults</span>
               </div>
               <div class="group estop">
-                <button class="ribbon-button" onclick="socket.emit('clearAlarm', 2)">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm')">
                   <span class="icon">
                     <span class="fa-layers" data-toggle="tooltip" data-placement="bottom" title="Flashes red when machine has entered ALARM state, click Clear Alarm button">
                       <i id="navbellBtn3" class="fas fa-bell fg-red" style="display: none;"></i>
@@ -333,7 +349,7 @@
                   </span>
                   <span class="caption">Unlock<br>Alarm</span>
                 </button>
-                <button class="ribbon-button" onclick="socket.emit('stop', { stop: false, jog: false, abort: true});">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('stop', { stop: false, jog: false, abort: true }, 'Abort')">
                   <span class="icon">
                     <span class="fa-layers fa-fw">
                       <i class="fas fa-circle fg-red" data-fa-transform="grow-8"></i>
@@ -462,19 +478,19 @@
                   </ul>
                 </div>
 
-                <button id="resumeBtn" class="ribbon-button" onclick="socket.emit('resume', true)">
+                <button id="resumeBtn" class="ribbon-button" onclick="sblEmitOrRefuse('resume', true, 'Resume')">
                   <span class="icon">
                     <i class="fas fa-play"></i>
                   </span>
                   <span class="caption">Resume<br>Job</span>
                 </button>
-                <button id="pauseBtn" class="ribbon-button" onclick="socket.emit('pause', true)">
+                <button id="pauseBtn" class="ribbon-button" onclick="sblEmitOrRefuse('pause', true, 'Pause')">
                   <span class="icon">
                     <i class="fas fa-pause"></i>
                   </span>
                   <span class="caption">Pause<br>Job</span>
                 </button>
-                <button id="stopBtn" class="ribbon-button" onclick="socket.emit('stop', { stop: true, jog: false, abort: false});">
+                <button id="stopBtn" class="ribbon-button" onclick="sblEmitOrRefuse('stop', { stop: true, jog: false, abort: false }, 'Stop')">
                   <span class="icon">
                     <i class="fas fa-stop"></i>
                   </span>
@@ -589,6 +605,13 @@
                   <span class="caption">Projects</span>
                 </button>
 
+                <button class="ribbon-button" onclick="openQueueDialog()">
+                  <span class="icon">
+                    <i class="fas fa-layer-group"></i>
+                  </span>
+                  <span class="caption">Auto-Run<br>Queue</span>
+                </button>
+
                 <button class="ribbon-button" onclick="toggleMiniDro()">
                   <span class="icon">
                     <i class="fas fa-crosshairs"></i>
@@ -657,12 +680,27 @@
                      Wizard gets its own button (Dennis,
                      ~16:47 EST: "The Dimension Wizard
                      deserves its own spot on the toolbar
-                     with its own button") -- one click on
-                     the main ribbon, calling the same
-                     populateSurfaceToolForm() as the
-                     Wizards & Tools menu item below it.
-                     The menu route stays in place. -->
-                <button class="ribbon-button" onclick="populateSurfaceToolForm();">
+                     with its own button").
+                     SBL v3.6.0 (Dec 15 2026): the Flattener
+                     comes OUT of the Wizards & Tools
+                     dropdown onto its own top-level button
+                     beside it, and each button opens its
+                     OWN tool -- the Flattener button opens
+                     the surfacing tool (surfOpenFlattener),
+                     the Dimension Wizard button opens the
+                     dimensioning tool (surfOpenDimensioning).
+                     The two are their own animals (Dennis's
+                     standing rule, Dec 14 2026): separate
+                     entries, separate titles, separate
+                     capture walks. -->
+                <button class="ribbon-button" onclick="surfOpenFlattener();">
+                  <span class="icon">
+                    <i class="fas fa-exchange-alt"></i>
+                  </span>
+                  <span class="caption">Flattener</span>
+                </button>
+
+                <button class="ribbon-button" onclick="surfOpenDimensioning();">
                   <span class="icon">
                     <i class="fas fa-ruler"></i>
                   </span>
@@ -679,10 +717,13 @@
                     <span class="caption">Wizards<br>& Tools</span>
                   </button>
                   <ul class="ribbon-dropdown grblmode" data-role="dropdown" data-duration="100">
-                    <li onclick="populateSurfaceToolForm();"><a href="#"><i class="fas fa-exchange-alt"></i> Surfacing / Flattening Wizard</a></li>
+                    <li onclick="surfOpenFlattener();"><a href="#"><i class="fas fa-exchange-alt"></i> Surfacing / Flattening Wizard</a></li>
                     <!-- SBL v3.3.0 tools items BEGIN -->
                     <li onclick="sblMachineOpen();"><a href="#"><i class="fas fa-cog"></i> This Is My Machine</a></li>
                     <li onclick="sblToolSetupOpen();"><a href="#"><i class="fas fa-wrench"></i> Tool Setup</a></li>
+                    <li onclick="sblOverheadOpen();"><a href="#"><i class="fas fa-bolt"></i> Shop Overhead</a></li>
+                    <!-- SBL v3.6.0 (amend 19): Brush Maintenance, beside Shop Overhead -->
+                    <li onclick="sblBrushOpen();"><a href="#"><i class="fas fa-brush"></i> Brush Maintenance</a></li>
                     <!-- SBL v3.3.0 tools items END -->
                     <!-- SBL v3.4.0 tool sheet item BEGIN -->
                     <li onclick="sblToolSheetOpen();"><a href="#"><i class="fas fa-file-alt"></i> Tool Sheet</a></li>
@@ -722,7 +763,7 @@
               </div>
 
               <div class="group estop" style="width: 100px;">
-                <button class="ribbon-button" onclick="socket.emit('clearAlarm', 2)">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm')">
                   <span class="icon">
                     <span class="fa-layers" data-toggle="tooltip" data-placement="bottom" title="Flashes red when machine has entered ALARM state, click Clear Alarm button">
                       <i id="navbellBtn2" class="fas fa-bell fg-red" style="display: none;"></i>
@@ -731,7 +772,7 @@
                   </span>
                   <span class="caption">Unlock<br>Alarm</span>
                 </button>
-                <button class="ribbon-button" onclick="socket.emit('stop', { stop: false, jog: false, abort: true});">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('stop', { stop: false, jog: false, abort: true }, 'Abort')">
                   <span class="icon">
                     <span class="fa-layers fa-fw">
                       <i class="fas fa-circle fg-red" data-fa-transform="grow-8"></i>
@@ -788,7 +829,7 @@
                    was removed with the rest of the OpenBuilds links. -->
 
               <div class="group" style="width: 100px;">
-                <button class="ribbon-button" onclick="socket.emit('clearAlarm', 2)">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('clearAlarm', 2, 'Clear Alarm')">
                   <span class="icon">
                     <span class="fa-layers" data-toggle="tooltip" data-placement="bottom" title="Flashes red when machine has entered ALARM state, click Clear Alarm button">
                       <i id="navbellBtn1" class="fas fa-bell fg-red" style="display: none;"></i>
@@ -797,7 +838,7 @@
                   </span>
                   <span class="caption">Unlock<br>Alarm</span>
                 </button>
-                <button class="ribbon-button" onclick="socket.emit('stop', { stop: false, jog: false, abort: true})">
+                <button class="ribbon-button" onclick="sblEmitOrRefuse('stop', { stop: false, jog: false, abort: true }, 'Abort')">
                   <span class="icon">
                     <span class="fa-layers fa-fw">
                       <i class="fas fa-circle fg-red" data-fa-transform="grow-8"></i>

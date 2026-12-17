@@ -112,6 +112,75 @@
     height: 32px;
     margin: 0;
   }
+  /* v3.6.0: total time on the job line; the carriage jog block. */
+  #jobTotal { color: #aaa; }
+  #jogBox { padding-top: 8px; }
+  #jogLabel {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    color: #aaa;
+    margin-bottom: 2px;
+  }
+  #jogStepVal { color: #f0f0f0; font-weight: bold; font-size: 15px; }
+  #jogSteps { display: flex; gap: 6px; margin-bottom: 6px; }
+  #jogSteps button {
+    flex: 1;
+    height: 34px;
+    font-size: 16px;
+    font-weight: bold;
+    color: #f0f0f0;
+    background: #2b2b2b;
+    border: 1px solid #555;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  #jogSteps button.sel { background: #1f618d; border-color: #9fd8ff; }
+  #jogPad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  #jogPad button {
+    height: 40px;
+    font-size: 18px;
+    font-weight: bold;
+    color: #f0f0f0;
+    background: #2b2b2b;
+    border: 1px solid #555;
+    border-radius: 6px;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #jogPad button:active { background: #1f618d; }
+  #jogPad .spacer { visibility: hidden; }
+  #jogBox.jogOff { opacity: 0.45; }
+  /* v3.6.0 amend 14: the panel's own message line --
+     a refused press speaks here. */
+  #note {
+    display: none;
+    color: #ff7b6b;
+    font-size: 13px;
+    padding-top: 5px;
+  }
+  #note.show { display: block; }
+  /* v3.6.0 amend 15: the typed go-to -- the axis
+     number itself is the tap target, and the editor
+     wears the readout's own face. */
+  .val { cursor: pointer; }
+  .gotoIn {
+    display: none;
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 40px;
+    font-weight: bold;
+    color: #f0f0f0;
+    background: #2b2b2b;
+    border: 1px solid #9fd8ff;
+    border-radius: 6px;
+    padding: 0 4px;
+  }
+  .gotoIn.show { display: block; }
 </style>
 </head>
 <body>
@@ -120,11 +189,12 @@
     <div id="dot" title="connection"></div>
   </div>
 
-  <div class="row"><div class="axis">X</div><div class="val" id="droX">--.--</div><div class="unit" id="unitX">mm</div></div>
-  <div class="row"><div class="axis">Y</div><div class="val" id="droY">--.--</div><div class="unit" id="unitY">mm</div></div>
-  <div class="row"><div class="axis">Z</div><div class="val" id="droZ">--.--</div><div class="unit" id="unitZ">mm</div></div>
+  <div class="row"><div class="axis">X</div><div class="val" id="droX" title="Tap to type a go-to position">--.--</div><input class="gotoIn" id="gotoX" type="text" inputmode="decimal" autocomplete="off"/><div class="unit" id="unitX">mm</div></div>
+  <div class="row"><div class="axis">Y</div><div class="val" id="droY" title="Tap to type a go-to position">--.--</div><input class="gotoIn" id="gotoY" type="text" inputmode="decimal" autocomplete="off"/><div class="unit" id="unitY">mm</div></div>
+  <div class="row"><div class="axis">Z</div><div class="val" id="droZ" title="Tap to type a go-to position">--.--</div><input class="gotoIn" id="gotoZ" type="text" inputmode="decimal" autocomplete="off"/><div class="unit" id="unitZ">mm</div></div>
 
-  <div id="jobLine"><span id="jobPct">--%</span><span id="jobEta">-- left</span></div>
+  <div id="jobLine"><span id="jobPct">--%</span><span id="jobTotal">total --</span><span id="jobEta">-- left</span></div>
+  <div id="note"></div>
 
   <div id="pauseBox">
     <button id="pauseBtn" type="button" disabled>Pause</button>
@@ -134,6 +204,33 @@
   <div id="feedBox">
     <div id="feedLabel"><span>FEED OVERRIDE</span><span id="feedVal">100%</span></div>
     <input type="range" id="feed" min="10" max="200" step="5" value="100"/>
+  </div>
+
+  <!-- v3.6.0 (Dennis, Dec 14 2026): carriage jog on the Mini DRO --
+       steps .1/.01/.001 in or continuous; the same segmented
+       travel as the wizard jog, and still no Stop control. -->
+  <div id="jogBox">
+    <div id="jogLabel"><span>CARRIAGE JOG</span><span id="jogStepVal">0.01 in</span></div>
+    <div id="jogSteps">
+      <button type="button" data-step="0.1">.1</button>
+      <button type="button" data-step="0.01" class="sel">.01</button>
+      <button type="button" data-step="0.001">.001</button>
+      <button type="button" data-cont="1">CONT</button>
+    </div>
+    <div id="jogPad">
+      <span class="spacer"></span>
+      <button type="button" data-axis="Y" data-sign="1">Y+</button>
+      <span class="spacer"></span>
+      <button type="button" data-axis="Z" data-sign="1">Z+</button>
+      <button type="button" data-axis="X" data-sign="-1">X-</button>
+      <button type="button" data-axis="X" data-sign="1">X+</button>
+      <span class="spacer"></span>
+      <button type="button" data-axis="Z" data-sign="-1">Z-</button>
+      <span class="spacer"></span>
+      <button type="button" data-axis="Y" data-sign="-1">Y-</button>
+      <span class="spacer"></span>
+      <span class="spacer"></span>
+    </div>
   </div>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -150,15 +247,37 @@
     document.getElementById('unitZ')
   ];
   var jobPct = document.getElementById('jobPct');
+  var jobTotal = document.getElementById('jobTotal');
   var jobEta = document.getElementById('jobEta');
   var feed = document.getElementById('feed');
   var feedVal = document.getElementById('feedVal');
   var pauseBtn = document.getElementById('pauseBtn');
   var resumeBtn = document.getElementById('resumeBtn');
   var feedDragging = false;
+  var note = document.getElementById('note');
+  var feedApplied = 100;
+  var lastWork = null;
+  var mdroUnits = 'mm';
+  var gotoAxis = null;
+
+  // SBL (v3.6.0 amend 14): a press with the backend down
+  // used to vanish into a dead socket -- the panel's
+  // only offline signal was the red dot (audit C-N1).
+  // A refused press now SAYS so on the panel's own line
+  // above, and nothing is emitted. The line clears the
+  // moment the link comes back.
+  function mdroUp() {
+    return !!(socket && socket.connected);
+  }
+  function mdroRefuse(what) {
+    note.textContent = 'Not connected - ' + what + ' was NOT sent.';
+    note.className = 'show';
+  }
 
   socket.on('connect', function() {
     dot.className = 'on';
+    note.className = '';
+    note.textContent = '';
   });
   socket.on('disconnect', function() {
     dot.className = '';
@@ -172,6 +291,24 @@
       return (v / 25.4).toFixed(3);
     }
     return Number(v).toFixed(2);
+  }
+
+  function fmtTotal(ms) {
+    // The job's estimated TOTAL time: the pace estimate's
+    // elapsed + remaining, shown plainly next to the percent.
+    if (ms === null || ms === undefined || isNaN(ms)) {
+      return 'total --';
+    }
+    var totalSec = Math.round(ms / 1000);
+    var h = Math.floor(totalSec / 3600);
+    var m2 = Math.floor((totalSec % 3600) / 60);
+    if (h > 0) {
+      return 'total ~' + h + 'h ' + ('0' + m2).slice(-2) + 'm';
+    }
+    if (m2 > 0) {
+      return 'total ~' + m2 + 'm';
+    }
+    return 'total ~<1m';
   }
 
   function fmtEta(ms) {
@@ -206,8 +343,10 @@
     }
     var isInch = (units === 'in');
     var unitLabel = isInch ? 'in' : 'mm';
+    mdroUnits = unitLabel;
     var work = (data.machine.position && data.machine.position.work) ? data.machine.position.work : null;
     if (work) {
+      lastWork = work;
       elX.textContent = fmtVal(work.x, unitLabel);
       elY.textContent = fmtVal(work.y, unitLabel);
       elZ.textContent = fmtVal(work.z, unitLabel);
@@ -222,11 +361,16 @@
     var job = data.job ? data.job : null;
     if (job && job.active && job.total > 0) {
       jobPct.textContent = Math.round(job.percent) + '%';
+      jobTotal.textContent = fmtTotal(((job.elapsedMs || 0) + (job.etaMs || 0)) || null);
       jobEta.textContent = fmtEta(job.etaMs);
     } else {
       jobPct.textContent = '--%';
+      jobTotal.textContent = 'total --';
       jobEta.textContent = '-- left';
     }
+    // The jog pad stands down while a job runs (v3.6.0).
+    jobActiveNow = !!(job && job.active && job.total > 0);
+    jogBox.className = jobActiveNow ? 'jogOff' : '';
     // Pause / Resume button state (v3.1.1, Dennis Dec 12 2026):
     // mirrors the main window -- Pause is live only while a job is
     // actually playing (the server's pause() gates on
@@ -256,6 +400,7 @@
       if (!isNaN(fro)) {
         feed.value = fro;
         feedVal.textContent = fro + '%';
+        feedApplied = fro;
       }
     }
   });
@@ -274,8 +419,134 @@
     if (isNaN(v)) {
       return;
     }
+    if (!mdroUp()) {
+      // Refuse out loud, and put the slider back on the
+      // last value the machine actually reported -- the
+      // panel never shows an override that was not sent.
+      feed.value = feedApplied;
+      feedVal.textContent = feedApplied + '%';
+      mdroRefuse('the feed override');
+      return;
+    }
+    feedApplied = v;
     feedVal.textContent = v + '%';
     socket.emit('feedOverride', v);
+  });
+
+  // Typed go-to (v3.6.0 amend 15, Dennis Dec 15 2026
+  // ~17:44 EST): tap an axis number, type the target,
+  // press Enter -- that one axis rapids to that WORK
+  // coordinate; the other axes stay where they are.
+  // The move is the main window's own DRO click-to-
+  // edit go-to (jog-v5.js), carried into this window:
+  // the same $J=G90 absolute jog line -- G21 with a
+  // millimeter target, G20 with an inch one -- at the
+  // axis's jog rate (the main window's starting rates,
+  // and the rates this panel's carriage jog already
+  // runs: X/Y 4000, Z 2000 mm/min), riding the same
+  // 'runCommand' emit this panel's jog sends. The
+  // editor opens prefilled with the live position,
+  // exactly as the main window's does. The shift+Enter
+  // half of the main editor (G10 L20 -- redefine the
+  // coordinate instead of moving) is NOT carried over:
+  // this entry is a go-to only. Guards, in this
+  // panel's own order (jogStart's): while a job runs
+  // the go-to stands down, as the carriage jog does;
+  // with the backend down, the tap and the Enter
+  // refuse OUT LOUD on the note line (amend 14);
+  // before the first position reading, the tap stays
+  // put, as the main window's editor does; a blank or
+  // non-numeric entry refuses plainly on the note
+  // line and moves nothing. Escape, or leaving the
+  // box, cancels -- the main window's blur does the
+  // same. Still no Stop control on this window.
+  var gotoEls = {
+    X: document.getElementById('gotoX'),
+    Y: document.getElementById('gotoY'),
+    Z: document.getElementById('gotoZ')
+  };
+  var gotoVals = { X: elX, Y: elY, Z: elZ };
+
+  function gotoFeed(axis) {
+    return axis === 'Z' ? 2000 : 4000;
+  }
+  function gotoLine(axis, valStr) {
+    return '$J=G90 G' + (mdroUnits === 'in' ? '20' : '21') + ' ' + axis + valStr + ' F' + gotoFeed(axis);
+  }
+  function gotoShow(axis) {
+    gotoVals[axis].style.display = 'none';
+    gotoEls[axis].className = 'gotoIn show';
+  }
+  function gotoHide(axis) {
+    gotoEls[axis].className = 'gotoIn';
+    gotoVals[axis].style.display = '';
+  }
+  function gotoOpen(axis) {
+    if (jobActiveNow) {
+      return;
+    }
+    if (!mdroUp()) {
+      mdroRefuse('the go-to');
+      return;
+    }
+    if (!lastWork) {
+      return;
+    }
+    if (gotoAxis && gotoAxis !== axis) {
+      gotoHide(gotoAxis);
+    }
+    gotoAxis = axis;
+    var cur = lastWork[axis.toLowerCase()];
+    gotoEls[axis].value = (mdroUnits === 'in') ? (cur / 25.4).toFixed(3) : String(cur);
+    gotoShow(axis);
+    try { gotoEls[axis].focus(); gotoEls[axis].select(); } catch (eFoc) {}
+  }
+  function gotoClose() {
+    if (!gotoAxis) {
+      return;
+    }
+    gotoHide(gotoAxis);
+    gotoAxis = null;
+  }
+  function gotoSend(axis, raw) {
+    var v = String(raw === null || raw === undefined ? '' : raw).replace(/^\s+|\s+$/g, '');
+    if (v === '' || !isFinite(Number(v))) {
+      note.textContent = 'That is not a number - the go-to was NOT sent.';
+      note.className = 'show';
+      return false;
+    }
+    if (!mdroUp()) {
+      mdroRefuse('the go-to');
+      return false;
+    }
+    socket.emit('runCommand', gotoLine(axis, v) + '\n');
+    return true;
+  }
+  function gotoCommit() {
+    if (!gotoAxis) {
+      return;
+    }
+    var axis = gotoAxis;
+    var raw = gotoEls[axis].value;
+    gotoClose();
+    if (jobActiveNow) {
+      return;
+    }
+    gotoSend(axis, raw);
+  }
+  elX.addEventListener('click', function() { gotoOpen('X'); });
+  elY.addEventListener('click', function() { gotoOpen('Y'); });
+  elZ.addEventListener('click', function() { gotoOpen('Z'); });
+  ['X', 'Y', 'Z'].forEach(function(axis) {
+    gotoEls[axis].addEventListener('keydown', function(ev) {
+      if (ev.key === 'Enter' || ev.keyCode === 13) {
+        ev.preventDefault();
+        gotoCommit();
+      } else if (ev.key === 'Escape' || ev.keyCode === 27) {
+        gotoClose();
+      }
+    });
+    gotoEls[axis].addEventListener('blur', function() { gotoClose(); });
   });
 
   // Pause / Resume (v3.1.1, Dennis Dec 12 2026 16:40/16:43 EST --
@@ -290,10 +561,95 @@
   // afterwards resumes through the normal flow. This is pause /
   // resume of a RUNNING job only -- never the stopped-job resume
   // engine, and there is still no Stop control here.
+
+  // Carriage jog (v3.6.0, Dennis Dec 14 2026): step buttons
+  // .1/.01/.001 in, or CONT for continuous. A step press sends
+  // one $J jog of exactly that step. Continuous repeats short
+  // 25 mm segments on a 90 ms tick while the button is held --
+  // the same segmented pattern the v3.6.0 wizard jog uses, so
+  // no single long jog ever rides on one release event -- and
+  // letting go ends it with the program's own jog-cancel (the
+  // 'stop' event in its jog form, the exact emit the main
+  // window's jog uses). Pointer capture on the button means a
+  // finger sliding off still ends the move. Jogging is refused
+  // while a job runs. Jog feeds: X/Y 4000, Z 2000 mm/min.
+  var jogBox = document.getElementById('jogBox');
+  var jogStepVal = document.getElementById('jogStepVal');
+  var jogStepIn = 0.01;
+  var jogCont = false;
+  var jogTimer = null;
+  var jogHeld = null;
+  var jobActiveNow = false;
+
+  function jogLine(axis, sign, distMm) {
+    return '$J=G91 G21 ' + axis + (sign < 0 ? '-' : '') + distMm.toFixed(3) + ' F' + (axis === 'Z' ? 2000 : 4000);
+  }
+  function jogSend(axis, sign, distMm) {
+    socket.emit('runCommand', jogLine(axis, sign, distMm) + '\n');
+  }
+  function jogStart(btn) {
+    if (jobActiveNow) {
+      return;
+    }
+    if (!mdroUp()) {
+      mdroRefuse('the jog');
+      return;
+    }
+    var axis = btn.getAttribute('data-axis');
+    var sign = parseInt(btn.getAttribute('data-sign'), 10);
+    if (jogCont) {
+      jogHeld = { axis: axis, sign: sign };
+      jogSend(axis, sign, 25);
+      if (jogTimer) { clearInterval(jogTimer); }
+      jogTimer = setInterval(function() {
+        if (jogHeld) { jogSend(jogHeld.axis, jogHeld.sign, 25); }
+      }, 90);
+    } else {
+      jogSend(axis, sign, jogStepIn * 25.4);
+    }
+  }
+  function jogStop() {
+    if (jogTimer) { clearInterval(jogTimer); jogTimer = null; }
+    if (jogHeld) {
+      jogHeld = null;
+      socket.emit('stop', { stop: false, jog: true, abort: false });
+    }
+  }
+  var jogStepBtns = document.querySelectorAll('#jogSteps button');
+  for (var jsb = 0; jsb < jogStepBtns.length; jsb++) {
+    jogStepBtns[jsb].addEventListener('click', function() {
+      for (var q = 0; q < jogStepBtns.length; q++) { jogStepBtns[q].className = ''; }
+      this.className = 'sel';
+      if (this.getAttribute('data-cont')) {
+        jogCont = true;
+        jogStepVal.textContent = 'CONT';
+      } else {
+        jogCont = false;
+        jogStepIn = parseFloat(this.getAttribute('data-step'));
+        jogStepVal.textContent = this.getAttribute('data-step') + ' in';
+      }
+    });
+  }
+  var jogPadBtns = document.querySelectorAll('#jogPad button');
+  for (var jpb = 0; jpb < jogPadBtns.length; jpb++) {
+    (function(btn) {
+      btn.addEventListener('pointerdown', function(ev) {
+        ev.preventDefault();
+        try { btn.setPointerCapture(ev.pointerId); } catch (eCap) {}
+        jogStart(btn);
+      });
+      btn.addEventListener('pointerup', jogStop);
+      btn.addEventListener('pointercancel', jogStop);
+      btn.addEventListener('lostpointercapture', jogStop);
+    })(jogPadBtns[jpb]);
+  }
+
   pauseBtn.addEventListener('click', function() {
+    if (!mdroUp()) { mdroRefuse('Pause'); return; }
     socket.emit('pause', true);
   });
   resumeBtn.addEventListener('click', function() {
+    if (!mdroUp()) { mdroRefuse('Resume'); return; }
     socket.emit('resume', true);
   });
 </script>

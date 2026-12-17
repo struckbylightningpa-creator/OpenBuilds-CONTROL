@@ -423,6 +423,7 @@ function projectsNoteStepOutcome(outcome, totalElapsedMs) {
 // position arrives on the normal status stream. Bounds persist
 // across launches in minidro-bounds.json.
 var miniDroWindow = null;
+var sblMiniDroForceClose = false; // v3.6.0: set only by closeMiniDroWindow -- the window's own X minimizes instead
 var miniDroBoundsFile = path.join(resumeStateDir, 'minidro-bounds.json');
 
 function miniDroLoadBounds() {
@@ -465,23 +466,71 @@ function miniDroSaveBounds() {
 // default, while width and position are kept exactly as saved.
 // The raised height then persists through the existing
 // moved/resized save, so the migration runs once.
-var SBL_MINIDRO_DEFAULT_HEIGHT = 428;
-var SBL_MINIDRO_MIN_HEIGHT = 400;
+// SBL (v3.6.0, Dec 15 2026): the Mini DRO gains carriage
+// jog controls (minidro-v5) -- ~150 px more content. The
+// default height rises to 578 and the minimum to 550 by
+// the same arithmetic as the v3.1.1 fix above; the
+// migration below raises a saved height under the new
+// minimum to the new default, once, as before.
+var SBL_MINIDRO_DEFAULT_HEIGHT = 578;
+var SBL_MINIDRO_MIN_HEIGHT = 550;
+// SBL (v3.6.0 amend, Dec 15 2026): the FIRST-OPEN
+// position. Until now the migration returned no x/y
+// when no position was saved, so Electron put the
+// window wherever it pleased and Dennis had to drag
+// it to where he wanted it ("Can we have the mini DRO
+// when it first starts in the lower right corner? ...
+// I just don't feel like moving it."). A missing
+// position is now filled with the lower right of the
+// primary display's work area -- the screen minus the
+// taskbar -- a small margin off the edges. A saved
+// position still wins exactly as before.
+var SBL_MINIDRO_MARGIN_PX = 12;
+function sblMiniDroLowerRight(width, height, workArea) {
+  // Pure math, on purpose: the harness proves this
+  // against fake work areas; the migration below feeds
+  // it the real one.
+  if (!workArea || !isFinite(workArea.x) || !isFinite(workArea.y) || !isFinite(workArea.width) || !isFinite(workArea.height)) { return null; }
+  if (!isFinite(width) || !isFinite(height) || width <= 0 || height <= 0) { return null; }
+  return {
+    x: workArea.x + Math.max(0, workArea.width - width - SBL_MINIDRO_MARGIN_PX),
+    y: workArea.y + Math.max(0, workArea.height - height - SBL_MINIDRO_MARGIN_PX)
+  };
+}
+function sblMiniDroWorkArea() {
+  try {
+    if (typeof electron !== "undefined" && electron && electron.screen && typeof electron.screen.getPrimaryDisplay === "function") {
+      var disp = electron.screen.getPrimaryDisplay();
+      if (disp && disp.workArea) { return disp.workArea; }
+    }
+  } catch (miniDroWorkAreaErr) {}
+  return null;
+}
 function sblMiniDroMigrateBounds(savedBounds) {
   var bounds = {
     width: 288,
     height: SBL_MINIDRO_DEFAULT_HEIGHT
   };
-  if (!savedBounds) {
-    return bounds;
+  if (savedBounds) {
+    if (typeof savedBounds.width === 'number') {
+      bounds.width = savedBounds.width;
+    }
+    bounds.height = (typeof savedBounds.height === 'number' && savedBounds.height >= SBL_MINIDRO_MIN_HEIGHT) ? savedBounds.height : SBL_MINIDRO_DEFAULT_HEIGHT;
+    if (typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number') {
+      bounds.x = savedBounds.x;
+      bounds.y = savedBounds.y;
+    }
   }
-  if (typeof savedBounds.width === 'number') {
-    bounds.width = savedBounds.width;
-  }
-  bounds.height = (typeof savedBounds.height === 'number' && savedBounds.height >= SBL_MINIDRO_MIN_HEIGHT) ? savedBounds.height : SBL_MINIDRO_DEFAULT_HEIGHT;
-  if (typeof savedBounds.x === 'number' && typeof savedBounds.y === 'number') {
-    bounds.x = savedBounds.x;
-    bounds.y = savedBounds.y;
+  if (typeof bounds.x !== 'number' || typeof bounds.y !== 'number') {
+    // No saved position: the first open lands in the
+    // lower right corner (see the note above). This
+    // fills the blank only -- a position Dennis saved
+    // by moving the window always wins.
+    var firstPos = sblMiniDroLowerRight(bounds.width, bounds.height, sblMiniDroWorkArea());
+    if (firstPos) {
+      bounds.x = firstPos.x;
+      bounds.y = firstPos.y;
+    }
   }
   return bounds;
 }
@@ -528,6 +577,18 @@ function showMiniDroWindow() {
   miniDroWindow.loadURL('http://localhost:' + config.webPort + '/minidro.html');
   miniDroWindow.on('moved', miniDroSaveBounds);
   miniDroWindow.on('resized', miniDroSaveBounds);
+  miniDroWindow.on('close', function(miniDroCloseEvent) {
+    // SBL (v3.6.0, Dennis's ruling): the Mini DRO's X
+    // only MINIMIZES, never closes -- the DRO is a
+    // standing instrument. The program's own close path
+    // (closeMiniDroWindow, behind the toggle and the
+    // wizard walk's hand-back) sets the force flag
+    // first and remains the only way the window closes.
+    if (!sblMiniDroForceClose) {
+      miniDroCloseEvent.preventDefault();
+      miniDroWindow.minimize();
+    }
+  });
   miniDroWindow.on('closed', function() {
     miniDroWindow = null;
   });
@@ -536,7 +597,9 @@ function showMiniDroWindow() {
 function closeMiniDroWindow() {
   if (miniDroWindow && !miniDroWindow.isDestroyed()) {
     miniDroSaveBounds();
+    sblMiniDroForceClose = true;
     miniDroWindow.close();
+    sblMiniDroForceClose = false;
   }
   miniDroWindow = null;
 }
@@ -601,6 +664,250 @@ function sblRefreshJobProgress() {
   } catch (jobProgressErr) {}
 }
 // --- SBL Job Progress (index-v24, v3.1, Dec 12 2026) END ------------
+// --- SBL Pause Retract (index-v34, v3.6.0, Dec 15 2026) BEGIN ---
+// PAUSE RETRACTS Z (Dennis's Dec 14 2026 ruling): when a
+// job is paused, once GRBL's feed hold has settled (the
+// status reports Hold), the server lifts Z clear of the
+// work -- a $J jog sent straight to the port (GRBL
+// executes jog motions while it holds; the line is
+// paired into sentBuffer so the 'ok' accounting stays
+// exact: the handler shifts one entry per 'ok', and the
+// jog's 'ok' shifts its own pairing off). The paused
+// work Z is recorded first, exactly as the status
+// carries it. On resume, BEFORE the cycle-start byte,
+// the same jog channel returns Z to that exact recorded
+// depth; only when the status shows Z back within
+// 0.05 mm of the record does the resume proceed. If the
+// depth cannot be confirmed within the wait, the resume
+// REFUSES -- every window is told ('sblPauseRetractFailed')
+// and the job stays paused: a resume at the wrong depth
+// is a ruined piece, a refused resume is an inconvenience.
+// The state machine is driven from the 100 ms frontend
+// update loop (sblPauseRetractTick), the same loop that
+// refreshes job progress -- no new timers. The decision
+// helpers are pure; the harness drives them directly.
+var SBL_PAUSE_RETRACT_LIFT_MM = 10;
+var SBL_PAUSE_RETRACT_FEED = 1000;
+var SBL_PAUSE_RETRACT_TOL_MM = 0.05;
+var SBL_PAUSE_RETRACT_WAIT_MS = 6000;
+var sblPauseRetract = { phase: "", z: null, since: 0, failed: false };
+
+function sblPauseRetractPlan(runStatus, workZ) {
+  // Pure: what a pending retract should do, given the
+  // machine's state string and the current work Z.
+  // 'retract' only once the hold has settled (Hold:*),
+  // and only with a finite depth to record.
+  if (typeof workZ !== "number" || !isFinite(workZ)) { return { act: "none" }; }
+  if (typeof runStatus === "string" && runStatus.indexOf("Hold") === 0) {
+    return { act: "retract", fromZ: workZ, liftMm: SBL_PAUSE_RETRACT_LIFT_MM };
+  }
+  return { act: "wait" };
+}
+function sblPauseResumePlan(recordedZ, currentZ) {
+  // Pure: the resume proceeds only with the bit back at
+  // the recorded paused depth (within tolerance); until
+  // then the tick's answer is 'return'. No record at all
+  // (a pause the retract never armed) resumes as always.
+  if (typeof recordedZ !== "number" || !isFinite(recordedZ)) { return { act: "resume" }; }
+  if (typeof currentZ === "number" && isFinite(currentZ) && Math.abs(currentZ - recordedZ) <= SBL_PAUSE_RETRACT_TOL_MM) { return { act: "resume" }; }
+  return { act: "return", targetZ: recordedZ };
+}
+function sblPauseRetractJog(line) {
+  sentBuffer.push(line);
+  machineSend(line + "\n", false);
+}
+function sblPauseRetractTick() {
+  try {
+    if (!status || !status.machine || !status.machine.position || !status.machine.position.work) { return; }
+    var workZ = status.machine.position.work.z;
+    if (sblPauseRetract.phase === "holding") {
+      var plan = sblPauseRetractPlan(status.comms.runStatus, workZ);
+      if (plan.act === "retract") {
+        sblPauseRetract.z = plan.fromZ;
+        sblPauseRetract.phase = "retracted";
+        sblPauseRetractJog("$J=G91 G21 Z" + plan.liftMm.toFixed(3) + " F" + SBL_PAUSE_RETRACT_FEED);
+        debug_log("Pause retract: the hold settled at Z " + plan.fromZ + " - lifting Z clear");
+      } else if (Date.now() - sblPauseRetract.since > SBL_PAUSE_RETRACT_WAIT_MS) {
+        sblPauseRetract.phase = "";
+        debug_log("Pause retract: the hold never settled - no retract (the pause itself stands)");
+      }
+    } else if (sblPauseRetract.phase === "returning") {
+      var rplan = sblPauseResumePlan(sblPauseRetract.z, workZ);
+      if (rplan.act === "resume") {
+        sblPauseRetract.phase = "";
+        sblPauseRetract.z = null;
+        debug_log("Pause retract: Z is back at the paused depth - resuming");
+        sblUnpauseGo();
+      } else if (Date.now() - sblPauseRetract.since > SBL_PAUSE_RETRACT_WAIT_MS) {
+        sblPauseRetract.phase = "retracted";
+        sblPauseRetract.failed = true;
+        debug_log("Pause retract: Z could not be confirmed back at the paused depth - resume REFUSED, the job stays paused");
+        io.sockets.emit("sblPauseRetractFailed", { recordedZ: sblPauseRetract.z, currentZ: workZ });
+      }
+    }
+  } catch (pauseRetractErr) {}
+}
+// --- SBL Pause Retract (index-v34, v3.6.0, Dec 15 2026) END -----
+
+// --- SBL Shop Overhead (index-v34, v3.6.0, Dec 15 2026) BEGIN ---
+// SHOP OVERHEAD COSTING (Dennis's Dec 14 2026 ruling):
+// the rate table lives here, persisted in
+// sbl-overhead.json beside the resume banks, seeded
+// from his own meter readings
+// (~/workspace/overhead-program/loads.md): electricity
+// $0.20/kWh; the carving stack is laptop 420 + router
+// (DeWalt DWP611) 840 + X-Controller 399.6 + dust
+// collector 960 = 2,619.6 W; standing overhead is
+// lights 288 + TV 45 + AT&T gateway 12 = 345 W plus
+// internet $30.25/mo; the pellet stove is ~150 W and a
+// $7.50 bag per 8 stove-hours when it runs. The
+// Settings dialog (main.js) edits the table over the
+// socket ('sblOverheadGet' / 'sblOverheadSet', answered
+// and broadcast as 'sblOverhead'); every finished job's
+// record carries its electric cost, computed by
+// sblOverheadCostFor -- the twin of the frontend's
+// sblOverheadCost, and the harness proves the two agree
+// to the cent.
+var sblOverheadFile = path.join(resumeStateDir, 'sbl-overhead.json');
+var sblOverheadCache = null;
+function sblOverheadSeedRates() {
+  return {
+    ratePerKwh: 0.20,
+    stackW: { laptop: 420, router: 840, controller: 399.6, dust: 960 },
+    standingW: { lights: 288, tv: 45, gateway: 12 },
+    internetMonthly: 30.25,
+    stoveW: 150, stoveBagUsd: 7.50, stoveBagHours: 8, stoveOn: false
+  };
+}
+function sblOverheadRates() {
+  if (sblOverheadCache) { return sblOverheadCache; }
+  var r = null;
+  try {
+    if (fs.existsSync(sblOverheadFile)) { r = JSON.parse(fs.readFileSync(sblOverheadFile, 'utf8')); }
+  } catch (eOhRead) { r = null; }
+  if (!r || typeof r.ratePerKwh !== "number" || !r.stackW || !r.standingW) { r = sblOverheadSeedRates(); }
+  sblOverheadCache = r;
+  return r;
+}
+function sblOverheadRatesSave(data) {
+  try {
+    if (!data || typeof data.ratePerKwh !== "number" || !data.stackW || !data.standingW) { return false; }
+    sblOverheadCache = data;
+    resumeWriteFileAtomic(sblOverheadFile, JSON.stringify(data, null, 1), true);
+    return true;
+  } catch (eOhSave) { return false; }
+}
+function sblOverheadCostFor(ms, r) {
+  if (!(ms > 0) || !r) { return { usd: 0, kwh: 0 }; }
+  var hours = ms / 3600000;
+  var stackW = (r.stackW.laptop || 0) + (r.stackW.router || 0) + (r.stackW.controller || 0) + (r.stackW.dust || 0);
+  var standingW = (r.standingW.lights || 0) + (r.standingW.tv || 0) + (r.standingW.gateway || 0);
+  var kwh = ((stackW + standingW) / 1000) * hours;
+  var usd = kwh * r.ratePerKwh + (hours / 24) * (r.internetMonthly / 30);
+  if (r.stoveOn) {
+    usd += hours * (r.stoveW / 1000) * r.ratePerKwh + hours * (r.stoveBagUsd / r.stoveBagHours);
+  }
+  return { usd: Math.round(usd * 100) / 100, kwh: Math.round(kwh * 1000) / 1000 };
+}
+// --- SBL Shop Overhead (index-v34, v3.6.0, Dec 15 2026) END -----
+
+// --- SBL Brush Maintenance (index-v34, v3.6.0, Dec 15 2026) BEGIN ---
+// BRUSH MAINTENANCE (Dennis, Dec 15 2026 ~18:40-18:45
+// EST): the program keeps a log of the router's carbon
+// brush changes and warns when the carve hours since
+// the last change pass the operator's limit. The state
+// lives here, in sbl-brush.json beside the resume
+// banks: the limit (seeded at 100 hours -- DeWalt's
+// own DWP611 book says check the brushes at about 100
+// hours of use; Dennis, ~18:41 EST: "So we base off
+// the 100 hours then") and the change log, each entry
+// stamped by the server when the operator logs it --
+// the date IS the record, and it cannot be typed
+// wrong. The hours themselves are summed from the JOB
+// LOG (job-log.json, the same log the overhead
+// pricing rides), never a second clock. The dialog
+// (main.js) works over the socket ('sblBrushGet' /
+// 'sblBrushLogChange' / 'sblBrushSetLimit', answered
+// and broadcast as 'sblBrush'); a Get may carry
+// {check: true} (program start, job completion), and
+// the answer passes the flag through so the frontend
+// knows this answer may raise the warning.
+var sblBrushFile = path.join(resumeStateDir, 'sbl-brush.json');
+var sblBrushCache = null;
+function sblBrushSeedState() {
+  return { limitHours: 100, changes: [] };
+}
+function sblBrushState() {
+  if (sblBrushCache) { return sblBrushCache; }
+  var s = null;
+  try {
+    if (fs.existsSync(sblBrushFile)) { s = JSON.parse(fs.readFileSync(sblBrushFile, 'utf8')); }
+  } catch (eBrushRead) { s = null; }
+  if (!s || typeof s.limitHours != "number" || !(s.limitHours > 0) || !Array.isArray(s.changes)) { s = sblBrushSeedState(); }
+  sblBrushCache = s;
+  return s;
+}
+function sblBrushSave(state) {
+  try {
+    if (!state || typeof state.limitHours != "number" || !(state.limitHours > 0) || !Array.isArray(state.changes)) { return false; }
+    sblBrushCache = state;
+    resumeWriteFileAtomic(sblBrushFile, JSON.stringify(state, null, 1), true);
+    return true;
+  } catch (eBrushSave) { return false; }
+}
+function sblBrushCarveMs(entries, sinceIso) {
+  // The carve time the job log holds after a moment,
+  // walked in the log's own order. A 'finished' entry
+  // carries the job's WHOLE elapsed time (its banked
+  // segments included -- resumeElapsedTotalMs), so it
+  // counts whole and closes the chain. A 'stopped' or
+  // 'interrupted' entry banks a part-run: its elapsed
+  // is HELD, not counted -- if the job is resumed and
+  // finished, the finished entry's total already
+  // includes the banked part, so the held part is
+  // dropped and nothing counts twice; if a new job
+  // starts, or the log simply ends, with a part still
+  // held, the held part counts -- the router really
+  // carved those minutes. ('started' entries close a
+  // held chain by counting it; 'resumed' entries
+  // carry no closing total of their own.)
+  var total = 0, held = 0;
+  if (!Array.isArray(entries)) { return 0; }
+  for (var i = 0; i < entries.length; i++) {
+    var e = entries[i];
+    if (!e || typeof e.ts != "string") { continue; }
+    if (sinceIso && e.ts <= sinceIso) { continue; }
+    var ms = (typeof e.elapsedMs == "number" && e.elapsedMs > 0) ? e.elapsedMs : 0;
+    if (e.event === 'finished') { total += ms; held = 0; }
+    else if (e.event === 'stopped' || e.event === 'interrupted') { held = ms; }
+    else if (e.event === 'started') { total += held; held = 0; }
+  }
+  return total + held;
+}
+function sblBrushStatus() {
+  var s = sblBrushState();
+  var last = s.changes.length ? s.changes[s.changes.length - 1] : null;
+  var entries = [];
+  try {
+    if (fs.existsSync(resumeJobLogFile)) {
+      var parsed = JSON.parse(fs.readFileSync(resumeJobLogFile, 'utf8'));
+      if (Array.isArray(parsed)) { entries = parsed; }
+    }
+  } catch (eBrushLog) { entries = []; }
+  var ms = sblBrushCarveMs(entries, last ? last.at : null);
+  var hours = ms / 3600000;
+  return {
+    limitHours: s.limitHours,
+    changes: s.changes,
+    lastChangeAt: last ? last.at : null,
+    hasBaseline: !!last,
+    carveMsSince: ms,
+    carveHoursSince: Math.round(hours * 10) / 10,
+    overLimit: hours >= s.limitHours
+  };
+}
+// --- SBL Brush Maintenance (index-v34, v3.6.0, Dec 15 2026) END -----
+
 
 
 
@@ -1085,6 +1392,7 @@ function resumeJobLog(event, meta) {
       executed: executed,
       pct: (total && executed !== null) ? Math.floor(100 * executed / total) : null,
       elapsedMs: (typeof meta.elapsedMs === 'number') ? meta.elapsedMs : null,
+      electricCostUsd: (typeof meta.electricCostUsd === 'number') ? meta.electricCostUsd : null,
       saved: false
     });
     if (entries.length > 300) {
@@ -1469,6 +1777,28 @@ function resumeParseWords(line) {
   return words;
 }
 
+function resumeParseAllG(line) {
+  // Every G word on a line, in the order they stand
+  // (v3.6.0 amend 20). resumeParseWords keeps only the
+  // LAST value per letter, which reads a combined line
+  // lossily: "G21 G1 X.." loses the units word's
+  // company, and a line whose last G word is a mode
+  // word (G90/G91) loses its motion word entirely. The
+  // find now walks a file the way a controller runs
+  // it: every G word counts, in order, and the motion
+  // mode is MODAL -- a bare-coordinate line (no G word
+  // at all, as some posts write) keeps moving in
+  // whatever mode the last G0-G3 set.
+  var out = [];
+  var re = /([Gg])(-?\d+\.?\d*)/g;
+  var m;
+  var text = String(line || '');
+  while ((m = re.exec(text)) !== null) {
+    out.push(parseFloat(m[2]));
+  }
+  return out;
+}
+
 function resumeWriterStalled(nowMs) {
   return !!(resumeStateWriteInFlight && resumeStateWriteStartedAt > 0 && (nowMs - resumeStateWriteStartedAt) > 10000);
 }
@@ -1592,13 +1922,38 @@ function resumePointAtLine(lines, line) {
   };
 }
 
+function resumeBankFileName() {
+  // Amend 21 (v3.6.0): the recorded run's file name,
+  // cleaned the way the client cleans it (a resumed
+  // run's name carries its " (resumed)" tail). The
+  // find's answer names this file so the dialog can
+  // say outright which file was searched.
+  var n = (status && status.comms && status.comms.resumeFileName) ? String(status.comms.resumeFileName) : '';
+  return n.replace(/(\s\(resumed\))+$/, '');
+}
+
 function resumeFindLines(lines, targetMm) {
   // Reverse lookup. targetMm is the live WORK position in mm (the
   // server always stores DRO positions in mm). File positions are
   // tracked in the file's own units; the target is converted using
-  // the units in effect at each line. A motion line matches when the
-  // tool position AFTER it lands within tolerance in X and Y
-  // (0.5 mm in a mm file, 0.02 in in an inch file).
+  // the units in effect at each line.
+  //
+  // Amend 20 (v3.6.0, Dennis's Dec 15 2026 nuance): three tiers.
+  // Tier 1 is the original match -- a motion line whose END lands
+  // within tolerance in X and Y (0.5 mm in a mm file, 0.02 in in
+  // an inch file). But a job stops where it stops: mid-move, most
+  // of the time, and the operator jogs to the visible end of the
+  // cut, which sits ON a segment, not at its end -- tier 1 alone
+  // answered "no line ends at that position" to exactly the spot
+  // the feature exists for. So when no endpoint lands, tier 2
+  // returns cutting lines (G1/G2/G3; arcs ride their chord) whose
+  // SEGMENT passes within 5x tolerance of the tool, labeled with
+  // the distance -- the line the tool is sitting on. When even
+  // that fails, tier 3 offers the single closest cutting line
+  // END, labeled with its distance, instead of a dead end. The
+  // parse is modal now (resumeParseAllG): every G word counts,
+  // and bare-coordinate lines keep the last motion mode, so
+  // posts that do not repeat G1 still track.
   var total = lines.length;
   var globalMaxZ = null;
   if (resumeEngine) {
@@ -1607,7 +1962,10 @@ function resumeFindLines(lines, targetMm) {
   var pos = { x: 0, y: 0, z: 0 };
   var absolute = true;
   var units = 21;
+  var motionMode = null;
   var matches = [];
+  var segMatches = [];
+  var nearestEnd = null;
   // A candidate's "segment end" flag can only be decided once the
   // NEXT motion line is known (it changes Y by more than ~a stepover,
   // or it retracts Z to the file's safe height), so candidates are
@@ -1631,21 +1989,28 @@ function resumeFindLines(lines, targetMm) {
   }
   for (var i = 0; i < total; i++) {
     var w = resumeParseWords(lines[i]);
-    if (w.G === 20 || w.G === 21) {
-      units = w.G;
+    var gs = resumeParseAllG(lines[i]);
+    var explicitMotion = null;
+    for (var gi = 0; gi < gs.length; gi++) {
+      var gv = gs[gi];
+      if (gv === 20 || gv === 21) {
+        units = gv;
+      } else if (gv === 90) {
+        absolute = true;
+      } else if (gv === 91) {
+        absolute = false;
+      } else if (gv === 0 || gv === 1 || gv === 2 || gv === 3) {
+        motionMode = gv;
+        explicitMotion = gv;
+      }
     }
-    if (w.G === 90) {
-      absolute = true;
-    }
-    if (w.G === 91) {
-      absolute = false;
-    }
-    var g = w.G;
-    var isMotion = (g === 0 || g === 1 || g === 2 || g === 3);
+    var hasAxes = (typeof w.X === 'number' || typeof w.Y === 'number' || typeof w.Z === 'number');
+    var isMotion = (explicitMotion !== null) || (motionMode !== null && hasAxes);
     if (!isMotion) {
       continue;
     }
-    var prevY = pos.y;
+    var modeHere = (explicitMotion !== null) ? explicitMotion : motionMode;
+    var prev = { x: pos.x, y: pos.y, z: pos.z };
     var axes = ['X', 'Y', 'Z'];
     for (var a = 0; a < 3; a++) {
       var letter = axes[a];
@@ -1654,11 +2019,13 @@ function resumeFindLines(lines, targetMm) {
         pos[key] = absolute ? w[letter] : pos[key] + w[letter];
       }
     }
-    flushPending(pos.y - prevY, pos.z, true);
+    flushPending(pos.y - prev.y, pos.z, true);
     var tol = (units === 20) ? 0.02 : 0.5;
     var scale = (units === 20) ? (1 / 25.4) : 1;
-    var dx = pos.x - targetMm.x * scale;
-    var dy = pos.y - targetMm.y * scale;
+    var tx = targetMm.x * scale;
+    var ty = targetMm.y * scale;
+    var dx = pos.x - tx;
+    var dy = pos.y - ty;
     if (Math.abs(dx) <= tol && Math.abs(dy) <= tol) {
       var zClose = false;
       if (typeof targetMm.z === 'number') {
@@ -1672,29 +2039,84 @@ function resumeFindLines(lines, targetMm) {
         dist: Math.sqrt(dx * dx + dy * dy),
         zClose: zClose,
         tol: tol,
+        units: units,
         segmentEnd: false
       };
     }
+    if (modeHere === 1 || modeHere === 2 || modeHere === 3) {
+      var endDist = Math.sqrt(dx * dx + dy * dy);
+      if (!nearestEnd || endDist < nearestEnd.dist || (endDist === nearestEnd.dist && (i + 1) > nearestEnd.line)) {
+        nearestEnd = { line: i + 1, x: pos.x, y: pos.y, z: pos.z, dist: endDist, units: units };
+      }
+      var sx = pos.x - prev.x;
+      var sy = pos.y - prev.y;
+      var segLen2 = sx * sx + sy * sy;
+      if (segLen2 > 0) {
+        var tt = ((tx - prev.x) * sx + (ty - prev.y) * sy) / segLen2;
+        tt = Math.max(0, Math.min(1, tt));
+        var cx = prev.x + tt * sx;
+        var cy = prev.y + tt * sy;
+        var sdx = cx - tx;
+        var sdy = cy - ty;
+        var segDist = Math.sqrt(sdx * sdx + sdy * sdy);
+        if (segDist <= tol * 5) {
+          var cz = prev.z + tt * (pos.z - prev.z);
+          var segZClose = false;
+          if (typeof targetMm.z === 'number') {
+            segZClose = Math.abs(cz - targetMm.z * scale) <= tol;
+          }
+          segMatches.push({
+            line: i + 1,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            nearX: cx,
+            nearY: cy,
+            dist: segDist,
+            zClose: segZClose,
+            units: units
+          });
+        }
+      }
+    }
   }
   flushPending(null, null, false);
-  matches.sort(function(a, b) {
-    if (a.segmentEnd !== b.segmentEnd) {
-      return a.segmentEnd ? -1 : 1;
-    }
-    if (a.zClose !== b.zClose) {
-      return a.zClose ? -1 : 1;
-    }
-    if (a.line !== b.line) {
-      return b.line - a.line;
-    }
-    return a.dist - b.dist;
-  });
   var out = [];
-  for (var k = 0; k < Math.min(matches.length, 10); k++) {
-    out.push({ line: matches[k].line, x: matches[k].x, y: matches[k].y, z: matches[k].z });
+  if (matches.length) {
+    matches.sort(function(a, b) {
+      if (a.segmentEnd !== b.segmentEnd) {
+        return a.segmentEnd ? -1 : 1;
+      }
+      if (a.zClose !== b.zClose) {
+        return a.zClose ? -1 : 1;
+      }
+      if (a.line !== b.line) {
+        return b.line - a.line;
+      }
+      return a.dist - b.dist;
+    });
+    for (var k = 0; k < Math.min(matches.length, 10); k++) {
+      out.push({ line: matches[k].line, x: matches[k].x, y: matches[k].y, z: matches[k].z, dist: matches[k].dist, match: 'endpoint', units: matches[k].units });
+    }
+  } else if (segMatches.length) {
+    segMatches.sort(function(a, b) {
+      if (a.dist !== b.dist) {
+        return a.dist - b.dist;
+      }
+      if (a.zClose !== b.zClose) {
+        return a.zClose ? -1 : 1;
+      }
+      return b.line - a.line;
+    });
+    for (var k2 = 0; k2 < Math.min(segMatches.length, 5); k2++) {
+      out.push({ line: segMatches[k2].line, x: segMatches[k2].x, y: segMatches[k2].y, z: segMatches[k2].z, nearX: segMatches[k2].nearX, nearY: segMatches[k2].nearY, dist: segMatches[k2].dist, match: 'segment', units: segMatches[k2].units });
+    }
+  } else if (nearestEnd) {
+    out.push({ line: nearestEnd.line, x: nearestEnd.x, y: nearestEnd.y, z: nearestEnd.z, dist: nearestEnd.dist, match: 'nearest', units: nearestEnd.units });
   }
   return { candidates: out, total: total };
 }
+
 
 function resumePublishStopPoint(candidate) {
   try {
@@ -2656,6 +3078,7 @@ io.on("connection", function(socket) {
   frontEndUpdateLoop = setInterval(function() {
     resumeRestoreAvailability();
     sblRefreshJobProgress();
+    sblPauseRetractTick(); // SBL v3.6.0: the pause-retract state machine rides the same 100 ms loop
     // SBL (index-v33, v3.5.0, Dec 13 2026): the status
     // broadcast carries the Mini DRO window's state --
     // the slab loop walk (item I) reads laststatus.
@@ -2704,6 +3127,50 @@ io.on("connection", function(socket) {
       dbReady: projectsCfg.dbReady
     });
   }
+
+  socket.on('sblOverheadGet', function() {
+    socket.emit('sblOverhead', sblOverheadRates());
+  });
+
+  socket.on('sblOverheadSet', function(data) {
+    if (sblOverheadRatesSave(data)) {
+      io.sockets.emit('sblOverhead', sblOverheadRates());
+    }
+  });
+
+  socket.on('sblBrushGet', function(data) {
+    // SBL (v3.6.0): the brush maintenance state. The
+    // answer carries the ask's check flag through, so
+    // the warning runs only on the answers that were
+    // asked as checks (program start, job completion),
+    // never on the Brush dialog's own refresh.
+    var brushStatus = sblBrushStatus();
+    brushStatus.check = !!(data && data.check);
+    socket.emit('sblBrush', brushStatus);
+  });
+
+  socket.on('sblBrushLogChange', function() {
+    // The server stamps the change -- the date is the
+    // record. The operator's original state is never
+    // mutated in place: the next state is built, then
+    // saved whole, then broadcast.
+    var brushCur = sblBrushState();
+    var brushNext = { limitHours: brushCur.limitHours, changes: brushCur.changes.concat([{ at: new Date().toISOString() }]) };
+    if (sblBrushSave(brushNext)) {
+      io.sockets.emit('sblBrush', sblBrushStatus());
+    }
+  });
+
+  socket.on('sblBrushSetLimit', function(data) {
+    var brushLim = (data && typeof data.limitHours == "number") ? data.limitHours : NaN;
+    if (isFinite(brushLim) && brushLim > 0 && brushLim <= 100000) {
+      var brushOld = sblBrushState();
+      var brushNew = { limitHours: brushLim, changes: brushOld.changes };
+      if (sblBrushSave(brushNew)) {
+        io.sockets.emit('sblBrush', sblBrushStatus());
+      }
+    }
+  });
 
   socket.on('projectsGetConfig', function() {
     projectsSendConfig();
@@ -2798,6 +3265,24 @@ io.on("connection", function(socket) {
     });
   });
 
+  socket.on('projectsPickSourceFile', function() {
+    // Amend 18 (v3.6.0): NO filters on this picker -- the
+    // source file is the design or CAM file, ANY type
+    // (.crv3d, .crv, .stl, Easel/Fusion exports), and a
+    // filter list would shut out exactly the files Dennis
+    // named. Omitting filters shows every file.
+    dialog.showOpenDialog(jogWindow, {
+      properties: ['openFile'],
+      title: 'Choose the source file -- the design or CAM file this job came from'
+    }).then(function(pickResult) {
+      socket.emit('projectsSourceFilePicked', {
+        path: (!pickResult.canceled && pickResult.filePaths) ? pickResult.filePaths[0] : null
+      });
+    }).catch(function(pickErr) {
+      socket.emit('projectsSourceFilePicked', { path: null });
+    });
+  });
+
   socket.on('projectsCreate', function(data) {
     try {
       if (!projectsEngine) {
@@ -2810,6 +3295,36 @@ io.on("connection", function(socket) {
       });
     } catch (createErr) {
       projectsFail('projectsCreateResult', createErr);
+    }
+  });
+
+  socket.on('projectsAddSteps', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var addedStepsProject = projectsEngine.addSteps(data && data.id, data && data.steps);
+      socket.emit('projectsAddStepsResult', {
+        ok: true,
+        project: addedStepsProject.manifest
+      });
+    } catch (addStepsErr) {
+      projectsFail('projectsAddStepsResult', addStepsErr);
+    }
+  });
+
+  socket.on('projectsSetSource', function(data) {
+    try {
+      if (!projectsEngine) {
+        throw new Error('Projects are unavailable — the engine failed to start.');
+      }
+      var sourcedProject = projectsEngine.setSource(data && data.id, (data && data.path) || null);
+      socket.emit('projectsSetSourceResult', {
+        ok: true,
+        project: sourcedProject.manifest
+      });
+    } catch (setSourceErr) {
+      projectsFail('projectsSetSourceResult', setSourceErr);
     }
   });
 
@@ -4138,6 +4653,18 @@ io.on("connection", function(socket) {
           result = { candidates: [], total: 0, error: 'manual resume file not prepared' };
         } else {
           result = resumeFindLines(findLines, data);
+          // Amend 20: the answer names WHICH lines were
+          // searched, so the dialog can say so -- the
+          // recorded run's lines (bank), or the loaded
+          // file's prepared lines (manual).
+          result.source = (data && data.source === 'manual') ? 'manual' : 'bank';
+          // Amend 21: the answer also names the FILE
+          // whose lines those were -- the loaded file
+          // for a manual search (Dennis, Dec 16 2026:
+          // "Gcode is gcode" -- the search follows the
+          // file in front of the operator), the
+          // recorded run's file for a bank search.
+          result.fileName = (result.source === 'manual') ? manualResumeState.fileName : resumeBankFileName();
         }
       }
     } catch (findErr) {
@@ -5487,13 +6014,20 @@ function send1Q() {
         jobGuardNoteEnd(); // Duplicate-Job Guard (index-v19): job ended - the same file may be run again
       } else if (endDecision === 'finished') {
         var totalElapsedMs = resumeJobMeta ? resumeElapsedTotalMs(resumeJobMeta, new Date().getTime()) : null;
+        // SBL (v3.6.0): the finished job's electric cost
+        // -- its run time at the Shop Overhead rates --
+        // rides the completion and lands in the job log
+        // entry: the job record carries its cost.
+        var sblJobMs = (typeof totalElapsedMs === 'number' && totalElapsedMs > 0) ? totalElapsedMs : (new Date().getTime() - jobStartTime);
+        var sblJobCost = sblOverheadCostFor(sblJobMs, sblOverheadRates());
         var data = {
           completed: true,
           failed: false,
           jobCompletedMsg: jobCompletedMsg,
           jobStartTime: jobStartTime,
           jobEndTime: new Date().getTime(),
-          totalElapsedMs: totalElapsedMs
+          totalElapsedMs: totalElapsedMs,
+          electricCost: sblJobCost
         }
         io.sockets.emit('jobComplete', data);
         if (resumeJobMeta) {
@@ -5503,7 +6037,8 @@ function send1Q() {
             fileSize: resumeJobMeta.fileSize,
             total: resumeJobMeta.total,
             executed: resumeJobMeta.total,
-            elapsedMs: totalElapsedMs
+            elapsedMs: totalElapsedMs,
+            electricCostUsd: sblJobCost.usd
           });
         }
         projectsNoteStepOutcome('finished', totalElapsedMs);
@@ -6011,6 +6546,8 @@ function stop(data) {
     laserTestOn = false;
     status.comms.blocked = false;
     status.comms.paused = false;
+    sblPauseRetract.phase = ""; // SBL v3.6.0: a stopped job forgets its pause retract
+    sblPauseRetract.z = null;
     status.comms.runStatus = 'Stopped';
     status.comms.alarm = "";
   } else {
@@ -6034,12 +6571,39 @@ function pause() {
     }
     status.comms.runStatus = 'Paused';
     status.comms.connectionStatus = 4;
+    // SBL (v3.6.0): arm the pause retract -- once the
+    // hold settles, the tick lifts Z clear and records
+    // the paused depth for the resume.
+    if (status.machine.firmware.type === 'grbl') {
+      sblPauseRetract.phase = "holding";
+      sblPauseRetract.z = null;
+      sblPauseRetract.since = Date.now();
+      sblPauseRetract.failed = false;
+    }
   } else {
     debug_log('ERROR: Machine connection not open!');
   }
 }
 
 function unpause() {
+  // SBL (v3.6.0): with a pause retract outstanding, the
+  // resume first returns Z to the exact paused depth --
+  // the tick completes the resume through sblUnpauseGo
+  // once the depth is confirmed, and refuses out loud
+  // if it cannot be. A pause the retract never armed
+  // resumes exactly as it always has.
+  if (sblPauseRetract.phase === "retracted" && typeof sblPauseRetract.z === "number") {
+    sblPauseRetract.phase = "returning";
+    sblPauseRetract.since = Date.now();
+    sblPauseRetractJog("$J=G90 G21 Z" + sblPauseRetract.z.toFixed(3) + " F" + SBL_PAUSE_RETRACT_FEED);
+    debug_log("Pause retract: returning Z to the paused depth " + sblPauseRetract.z + " before resuming");
+    return;
+  }
+  if (sblPauseRetract.phase === "returning" || sblPauseRetract.phase === "holding") { return; }
+  sblUnpauseGo();
+}
+
+function sblUnpauseGo() {
   if (status.comms.connectionStatus > 0) {
     debug_log('UNPAUSE');
     switch (status.machine.firmware.type) {

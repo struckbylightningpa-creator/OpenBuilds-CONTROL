@@ -87,7 +87,13 @@ function initProbeDialog() {
   $('#confirmNewProbeBtn')[0].innerHTML = "Confirm Probe Position";
 
   probemode.interval = setInterval(() => {
-    if (laststatus.machine.inputs.contains("P")) {
+    // SBL (probev2-v2, v3.6.0 amend 7): before the
+    // first status frame laststatus is still
+    // undefined and this read threw every 100 ms --
+    // 106 of the audit run's 108 page errors (audit
+    // A BUG-1, pinned by the rig to this line). A
+    // tick with no reading yet simply sees no touch.
+    if (typeof laststatus !== "undefined" && laststatus && laststatus.machine && laststatus.machine.inputs && laststatus.machine.inputs.contains("P")) {
       $('#confirmNewProbeBtn').addClass("disabled");
       $('#confirmNewProbeBtn')[0].innerHTML = "Touched";
       $('#runNewProbeBtn').removeClass("disabled").focus();

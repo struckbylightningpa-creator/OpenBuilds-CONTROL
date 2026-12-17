@@ -220,7 +220,14 @@ function openFlashingTool() {
 
     var opts = `<option value="bundle">Bundled version</option>
     <option value="custom">Custom: firmware binary file</option>`;
-    if (parseFloat(laststatus.interface.firmware.availVersion) > 0) {
+    // SBL (flashingtool-v2, v3.6.0 amend 7): before
+    // the first status frame laststatus is still
+    // undefined and this read threw once per open
+    // (audit A BUG-1's single 'interface' error,
+    // pinned by the rig to this line). No frame yet
+    // means no online version to offer -- the same
+    // answer an empty availVersion gives.
+    if (typeof laststatus !== "undefined" && laststatus && laststatus.interface && laststatus.interface.firmware && parseFloat(laststatus.interface.firmware.availVersion) > 0) {
       opts += `<option value="online" selected>Latest available v` + laststatus.interface.firmware.availVersion + `</option>`;
       var fwselect = $("#interfaceFirmwareVer").data("select");
       fwselect.data(opts);

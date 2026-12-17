@@ -28,6 +28,16 @@
 //   * Species: the project record keeps the AS-PROVEN species
 //     forever; a repeat in different wood is noted in that run's
 //     history only (speciesUsed).
+//   * Source file (amend 18, Dec 15 2026): a project may carry
+//     ONE source file -- the design or CAM file the job came
+//     from, ANY type (.crv3d, .crv, .stl, an Easel or Fusion
+//     export -- "not everyone uses Aspire"; "could even be
+//     cam file"). The file is copied into the project folder
+//     under its own name and the manifest's `source` field
+//     records that name -- null when none is set. Manifests
+//     written before amend 18 have no `source` field at all
+//     and read as null. This field is the contract the bulk
+//     project generation writes when it builds shells.
 //   * Changed step file (hash mismatch at open): warn, Dennis
 //     decides. Accept updates the manifest and the caller clears
 //     that step's resume bank; decline blocks the step from running.
@@ -61,6 +71,7 @@ var SCHEMA = [
   "  z_zero_reference TEXT NOT NULL," +
   "  folder_path TEXT NOT NULL," +
   "  photo_file TEXT," +
+  "  source_file TEXT," +
   "  starred INTEGER DEFAULT 0," +
   "  created TEXT" +
   ")",
@@ -329,6 +340,37 @@ function createEngine() {
     durableWrite(manifestFileFor(folder), JSON.stringify(manifest, null, 2), false);
   }
 
+  // Amend 18 (v3.6.0): bring a source file into a project
+  // folder. The copy keeps the file's own name -- that name
+  // is what the manifest's `source` field records and what
+  // the operator reads in the folder. A same-named file
+  // already in the folder that is NOT the current source is
+  // never overwritten: the copy takes a " (n)" suffix, the
+  // shape createProject uses for folder names. Picking the
+  // file that already sits in the folder under the current
+  // name copies nothing -- it is already home.
+  function placeSourceFile(folder, sourcePath, currentName) {
+    var base = path.basename(sourcePath);
+    if (base === 'project.json') {
+      throw new Error('That file is named project.json -- the project record\'s own name. Rename the file first, then pick it.');
+    }
+    var ext = path.extname(base);
+    var stem = ext ? base.substring(0, base.length - ext.length) : base;
+    var destName = base;
+    var dest = path.join(folder, destName);
+    var suffix = 2;
+    while (fs.existsSync(dest) && destName !== currentName && path.resolve(dest) !== path.resolve(sourcePath)) {
+      destName = stem + ' (' + suffix + ')' + ext;
+      dest = path.join(folder, destName);
+      suffix++;
+    }
+    if (path.resolve(dest) !== path.resolve(sourcePath)) {
+      fs.copyFileSync(sourcePath, dest);
+      fsyncFile(dest);
+    }
+    return destName;
+  }
+
   function scanProjectFolders() {
     var out = [];
     if (!config.projectsRoot || !fs.existsSync(config.projectsRoot)) {
@@ -379,6 +421,28 @@ function createEngine() {
     for (var i = 0; i < SCHEMA.length; i++) {
       db.run(SCHEMA[i]);
     }
+    // Amend 18 (v3.6.0): a database created before the
+    // source-file pointer has no source_file column --
+    // CREATE TABLE IF NOT EXISTS leaves an existing table
+    // exactly as it is -- so add the column when missing.
+    // The manifest stays the source of truth either way;
+    // the next sync fills the column in.
+    try {
+      var colInfo = db.exec('PRAGMA table_info(projects)');
+      var hasSourceCol = false;
+      if (colInfo.length && colInfo[0].values) {
+        for (var ci = 0; ci < colInfo[0].values.length; ci++) {
+          if (colInfo[0].values[ci][1] === 'source_file') {
+            hasSourceCol = true;
+          }
+        }
+      }
+      if (!hasSourceCol) {
+        db.run('ALTER TABLE projects ADD COLUMN source_file TEXT');
+      }
+    } catch (colErr) {
+      log('[Projects] source_file column check failed: ' + colErr.message);
+    }
   }
 
   function syncProjectToDb(manifest, folder) {
@@ -390,11 +454,11 @@ function createEngine() {
     db.run('DELETE FROM steps WHERE project_id = ?', [manifest.id]);
     db.run('DELETE FROM runs WHERE project_id = ?', [manifest.id]);
     db.run('DELETE FROM projects WHERE id = ?', [manifest.id]);
-    db.run('INSERT INTO projects (id, name, description, kind, species, finished_l, finished_w, finished_t, blank_l, blank_w, blank_t_min, units, z_zero_reference, folder_path, photo_file, starred, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+    db.run('INSERT INTO projects (id, name, description, kind, species, finished_l, finished_w, finished_t, blank_l, blank_w, blank_t_min, units, z_zero_reference, folder_path, photo_file, source_file, starred, created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
       manifest.id, manifest.name || '', manifest.description || '', manifest.kind || '', manifest.species || '',
       (typeof f.l === 'number' ? f.l : null), (typeof f.w === 'number' ? f.w : null), (typeof f.t === 'number' ? f.t : null),
       (typeof b.l === 'number' ? b.l : null), (typeof b.w === 'number' ? b.w : null), (typeof b.tMin === 'number' ? b.tMin : null),
-      f.units || b.units || 'in', manifest.zZeroReference || '', folder, manifest.photo || null,
+      f.units || b.units || 'in', manifest.zZeroReference || '', folder, manifest.photo || null, manifest.source || null,
       manifest.starred ? 1 : 0, manifest.created || ''
     ]);
     var steps = manifest.steps || [];
@@ -550,7 +614,8 @@ function createEngine() {
 
     // intake: {name, description, kind, species, finished:{l,w,t,units?},
     //   blankOverride:{l,w,tMin}|null, zZeroReference, starred,
-    //   steps:[{name, path, toolNote}], photoPath}
+    //   steps:[{name, path, toolNote}] (may be empty: a shell), photoPath,
+    //   sourcePath (the design/CAM file, any type; optional)}
     createProject: function(intake) {
       if (!config.projectsRoot) {
         throw new Error('No Projects folder chosen yet.');
@@ -565,8 +630,12 @@ function createEngine() {
       if (intake.zZeroReference !== 'wasteboard' && intake.zZeroReference !== 'material-top') {
         throw new Error('The Z-zero reference must be recorded (wasteboard or material top).');
       }
-      if (!Array.isArray(intake.steps) || !intake.steps.length) {
-        throw new Error('A project needs at least one step file.');
+      if (intake.steps && !Array.isArray(intake.steps)) {
+        throw new Error('Steps must be a list of step files.');
+      }
+      var stepIntake = intake.steps || [];
+      if (intake.sourcePath && (!fs.existsSync(intake.sourcePath) || !fs.statSync(intake.sourcePath).isFile())) {
+        throw new Error('Source file not found: ' + intake.sourcePath);
       }
       var id = nextProjectId();
       var baseName = sanitizeFolderName(intake.name);
@@ -578,8 +647,8 @@ function createEngine() {
       }
       fs.mkdirSync(folder, { recursive: true });
       var steps = [];
-      for (var i = 0; i < intake.steps.length; i++) {
-        var st = intake.steps[i];
+      for (var i = 0; i < stepIntake.length; i++) {
+        var st = stepIntake[i];
         if (!st.path || !fs.existsSync(st.path)) {
           throw new Error('Step file not found: ' + (st.path || '(missing)'));
         }
@@ -610,6 +679,10 @@ function createEngine() {
         fs.copyFileSync(intake.photoPath, path.join(folder, photoName));
         fsyncFile(path.join(folder, photoName));
       }
+      var sourceName = null;
+      if (intake.sourcePath) {
+        sourceName = placeSourceFile(folder, intake.sourcePath, null);
+      }
       var finished = { l: fin.l, w: fin.w, t: fin.t, units: fin.units || 'in' };
       var manifest = {
         version: 1,
@@ -622,6 +695,7 @@ function createEngine() {
         requiredBlank: computeRequiredBlank(finished, intake.blankOverride || null),
         zZeroReference: intake.zZeroReference,
         photo: photoName,
+        source: sourceName,
         starred: !!intake.starred,
         created: new Date().toISOString(),
         steps: steps,
@@ -635,6 +709,110 @@ function createEngine() {
       persistDb();
       log('[Projects] created ' + id + ' "' + manifest.name + '" in ' + folder);
       return { manifest: manifest, folder: folder };
+    },
+
+    // Amend 17 (v3.6.0): append step files to an existing
+    // project -- the other half of the zero-step shell.
+    // Every file is proven to exist BEFORE any is copied,
+    // so a bad pick adds nothing; the copies land after
+    // the highest existing order with createProject's
+    // own naming, hashing and record writes.
+    addSteps: function(id, stepIntake) {
+      var found = findProject(id);
+      if (!found) {
+        throw new Error('Project not found.');
+      }
+      if (!Array.isArray(stepIntake) || !stepIntake.length) {
+        throw new Error('No step files given.');
+      }
+      var i;
+      for (i = 0; i < stepIntake.length; i++) {
+        if (!stepIntake[i].path || !fs.existsSync(stepIntake[i].path)) {
+          throw new Error('Step file not found: ' + (stepIntake[i].path || '(missing)'));
+        }
+      }
+      var manifest = found.manifest;
+      var steps = manifest.steps || [];
+      var nextOrder = 1;
+      for (i = 0; i < steps.length; i++) {
+        nextOrder = Math.max(nextOrder, (steps[i].order || 0) + 1);
+      }
+      for (i = 0; i < stepIntake.length; i++) {
+        var st = stepIntake[i];
+        var order = nextOrder + i;
+        var name = sanitizeStepName(st.name, 'Step ' + order);
+        var ext = path.extname(st.path) || '.gcode';
+        var fileName = stepFileName(order, name, ext.toLowerCase());
+        var dest = path.join(found.folder, fileName);
+        fs.copyFileSync(st.path, dest);
+        fsyncFile(dest);
+        var size = fs.statSync(dest).size;
+        steps.push({
+          order: order,
+          name: name,
+          file: fileName,
+          fileSize: size,
+          fileSha256: sha256File(dest),
+          toolNote: st.toolNote || '',
+          status: 'not-started',
+          totalSeconds: 0,
+          lastRunSeconds: 0
+        });
+      }
+      manifest.steps = steps;
+      writeManifest(found.folder, manifest);
+      syncProjectToDb(manifest, found.folder);
+      persistDb();
+      log('[Projects] ' + id + ': added ' + stepIntake.length + ' step file(s); ' + steps.length + ' in the project now');
+      return { manifest: manifest, folder: found.folder };
+    },
+
+    // Amend 18 (v3.6.0): set, change or clear the project's
+    // source file (the storage rules at the top of this file
+    // carry the ruling). setSource(id, path) copies the
+    // picked file into the project folder and points the
+    // manifest at it -- the old copy is retired only after
+    // the new one is safely in; setSource(id, null) clears
+    // the pointer and removes the copy. The operator's
+    // original file is never touched: the program only ever
+    // works on the copy it made.
+    setSource: function(id, sourcePath) {
+      var found = findProject(id);
+      if (!found) {
+        throw new Error('Project not found.');
+      }
+      var manifest = found.manifest;
+      var oldName = manifest.source || null;
+      if (!sourcePath) {
+        if (oldName) {
+          var oldFile = path.join(found.folder, oldName);
+          if (fs.existsSync(oldFile)) {
+            fs.unlinkSync(oldFile);
+          }
+        }
+        manifest.source = null;
+        writeManifest(found.folder, manifest);
+        syncProjectToDb(manifest, found.folder);
+        persistDb();
+        log('[Projects] ' + id + ': source file cleared');
+        return { manifest: manifest, folder: found.folder };
+      }
+      if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isFile()) {
+        throw new Error('Source file not found: ' + sourcePath);
+      }
+      var destName = placeSourceFile(found.folder, sourcePath, oldName);
+      if (oldName && oldName !== destName) {
+        var staleFile = path.join(found.folder, oldName);
+        if (fs.existsSync(staleFile)) {
+          fs.unlinkSync(staleFile);
+        }
+      }
+      manifest.source = destName;
+      writeManifest(found.folder, manifest);
+      syncProjectToDb(manifest, found.folder);
+      persistDb();
+      log('[Projects] ' + id + ': source file set to ' + destName);
+      return { manifest: manifest, folder: found.folder };
     },
 
     listProjects: function(filters) {
@@ -690,6 +868,7 @@ function createEngine() {
           starred: !!row.starred,
           folderPath: row.folder_path,
           photoFile: row.photo_file || null,
+          sourceFile: row.source_file || null,
           runCount: runCount,
           lastRunDate: lastRunDate,
           firstRunSeconds: firstRunSeconds,
@@ -829,6 +1008,9 @@ function createEngine() {
       var manifest = found.manifest;
       if (!manifest.zZeroReference) {
         throw new Error('This project has no Z-zero reference recorded — set it before running.');
+      }
+      if (!(manifest.steps || []).length) {
+        throw new Error('This project has no step files yet — add step files before running it.');
       }
       var blankThickness = (typeof opts.blankThickness === 'number' && isFinite(opts.blankThickness)) ? opts.blankThickness : null;
       var belowMin = (blankThickness !== null && typeof manifest.requiredBlank.tMin === 'number') ? (blankThickness < manifest.requiredBlank.tMin) : false;
